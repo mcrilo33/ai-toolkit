@@ -674,34 +674,23 @@ afk_hang_forensics_status() {
   printf '/afk: hang-forensics: %s bundle(s) captured [%s]\n' "$count" "$dir"
 }
 
-# --- duplicate-lineage detection (issue #252) ---------------------------------
+# --- duplicate-lineage detection (issues #252, #370) ---------------------------------
 # The heartbeat records only ONE pid, so a SECOND live supervisor from a fast off/re-arm race is
 # invisible to afk_supervisor_state. _afk_supervisor_pids emits one pid per live supervisor
-# LINEAGE. A single supervisor forks many transient subshells that all inherit its
-# `bash <self-copy>/hub-afk.sh <window>` argv, so counting matching pids wildly over-counts;
-# instead we DEDUP by the distinct script path (each armed lineage re-execs from its own unique
-# `hub-afk-self.XXXXXX/hub-afk.sh` copy, #133), emitting the first pid seen per path. The
-# --watchdog keeper (its own copy), the transient subcommands, and any `bash -c` SOURCED /
-# one-liner form (the test harness) are excluded. Best-effort + overridable via
-# AFK_SUPERVISOR_PIDS_CMD (the file's *_CMD test-hook pattern) — the scan is host-dependent, so
-# the warning is warn-only and never acts. Goes through wt_pgrep (LC_ALL=C, the non-ASCII trap).
+# LINEAGE of THIS checkout, read from the explicit registry each supervisor writes when it enters
+# its loop (afk_register_supervisor, hub-afk-state.sh) -- NOT inferred from a host-wide pgrep,
+# which counted a sibling checkout's / pytest tmp drain's `bash <copy>/hub-afk.sh` as a second
+# lineage (#370). A record counts only while its pid is alive AND still runs the recorded copy
+# path; a stale record is ignored. Overridable via AFK_SUPERVISOR_PIDS_CMD (the file's *_CMD
+# test-hook pattern); the warning is warn-only and never acts.
 _afk_supervisor_pids() {
   if [ -n "${AFK_SUPERVISOR_PIDS_CMD:-}" ]; then bash -c "$AFK_SUPERVISOR_PIDS_CMD"; return; fi
-  command -v wt_pgrep >/dev/null 2>&1 || return 0
-  local self="$$" seen="" pid rest tok path
-  while read -r pid rest; do
-    case "$pid" in '' | *[!0-9]*) continue ;; esac
-    [ "$pid" = "$self" ] && continue   # never count the process running this scan
-    case " $rest " in
-      *' -c '* | *' --watchdog'* | *' --status'* | *' --off'* | *' --reconcile'* | *' --once'* | *' --help'* | *' -h '*) continue ;;
-    esac
-    path=""
-    for tok in $rest; do case "$tok" in */hub-afk.sh) path="$tok"; break ;; esac; done
-    [ -n "$path" ] || continue
-    case " $seen " in *" $path "*) continue ;; esac   # this lineage already counted
-    seen="$seen $path"
-    printf '%s\n' "$pid"
-  done < <(wt_pgrep -fl 'hub-afk' 2>/dev/null)
+  local f
+  for f in "$(afk_supervisor_dir)"/supervisor-*; do
+    [ -e "$f" ] || continue
+    if afk_supervisor_record_live "$f"; then printf '%s\n' "${f##*/supervisor-}"; fi
+  done
+  return 0
 }
 
 # afk_duplicate_supervisor_status -> a one-line WARNING for --status when MORE THAN ONE live
@@ -865,6 +854,9 @@ main() {
     _AFK_ARM_EPOCH="$(afk_read_arm_epoch)"
   fi
 
+  # Record this lineage (#370) so the --status duplicate scan reads explicit state; the tick-top
+  # re-register below keeps the record's copy path right after a self-deploy exec. Not for --once.
+  [ "$once" -eq 0 ] && afk_prune_supervisor_records
   while :; do
     # Step down the instant a newer arm (or --off) superseded this generation (#252): the old
     # sleeper from an off/re-arm recycle exits here instead of draining alongside the new lineage.
@@ -874,6 +866,7 @@ main() {
       log "/afk: superseded — a newer arm (or --off) took over this checkout; stepping down (no double-drain)"
       break
     fi
+    [ "$once" -eq 0 ] && afk_register_supervisor "$$" "$_AFK_ENTRY" "$_AFK_ARM_EPOCH"
     afk_write_heartbeat   # stamp this tick before working, so a crash mid-tick is visible
     # Keep exactly one watchdog alive (idempotent: a no-op while one runs, respawns it if
     # it died). Doing this each tick — not just at arm — means the supervisor and watchdog
@@ -923,6 +916,7 @@ main() {
       afk_interruptible_sleep "$AFK_TICK_SECONDS"
     fi
   done
+  afk_unregister_supervisor "$$"
   return 0
 }
 

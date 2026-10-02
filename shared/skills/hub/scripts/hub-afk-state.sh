@@ -251,6 +251,48 @@ _afk_pid_alive() {
   kill -0 "$1" 2>/dev/null
 }
 
+# --- supervisor lineage registry (issue #370) ---------------------------------
+# Each supervisor RECORDS itself (explicit state, AFK Principle #1) instead of the duplicate-
+# lineage scan inferring lineages from a host-wide `pgrep -fl hub-afk`, which counted a sibling
+# checkout's / a pytest tmp drain's `bash <copy>/hub-afk.sh` as a second live lineage of THIS
+# checkout's drain. One file per lineage, `supervisor-<pid>` = "<copy-path> <arm-epoch>", under
+# the checkout's git common dir (so another checkout can never appear here). The scan reads only
+# this registry and trusts a record only while its pid is alive AND still runs the recorded copy
+# path (#4: the real process; also defeats pid reuse). AFK_SUPERVISOR_DIR overrides for tests.
+afk_supervisor_dir() {
+  if [ -n "${AFK_SUPERVISOR_DIR:-}" ]; then printf '%s\n' "$AFK_SUPERVISOR_DIR"; return; fi
+  local common; common="$(git rev-parse --git-common-dir 2>/dev/null)" || common=".git"
+  printf '%s\n' "$common/.afk-supervisors"
+}
+# afk_register_supervisor <pid> <copy-path> [arm-epoch] -> (re)write this lineage's record.
+# Best-effort (#6): a failed write never fails the supervisor it observes.
+afk_register_supervisor() {
+  local dir; dir="$(afk_supervisor_dir)"; mkdir -p "$dir" 2>/dev/null || true
+  _afk_atomic_write "$dir/supervisor-$1" "$2 ${3:-}" || true
+}
+afk_unregister_supervisor() { rm -f "$(afk_supervisor_dir)/supervisor-$1" 2>/dev/null || true; }
+# afk_supervisor_record_live <record-file> -> true only when the record's pid is alive and its
+# argv carries the recorded copy path. A dead / mismatched record is stale, never a lineage.
+afk_supervisor_record_live() {
+  local file="$1" pid path argv
+  pid="${file##*/supervisor-}"
+  _afk_pid_alive "$pid" || return 1
+  path="$(head -n1 "$file" 2>/dev/null)"; path="${path%% *}"
+  [ -n "$path" ] || return 1
+  argv="$(LC_ALL=C ps -o command= -p "$pid" 2>/dev/null)" || return 1
+  case "$argv" in *"$path"*) return 0 ;; esac
+  return 1
+}
+# afk_prune_supervisor_records -> drop records whose supervisor is gone (a crash skips the
+# post-loop unregister); called when a supervisor registers itself.
+afk_prune_supervisor_records() {
+  local f
+  for f in "$(afk_supervisor_dir)"/supervisor-*; do
+    [ -e "$f" ] || continue
+    afk_supervisor_record_live "$f" || rm -f "$f" 2>/dev/null || true
+  done
+}
+
 # afk_supervisor_state -> off | live | stale: the GROUND TRUTH of whether a supervisor is
 # actually running, cross-checking .afk-state against the heartbeat pid (#107):
 #   off   — no window armed (.afk-state empty).

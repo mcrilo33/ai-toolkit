@@ -47,6 +47,7 @@ STATE_FUNCTIONS = [
     "afk_register_supervisor",
     "afk_unregister_supervisor",
     "afk_supervisor_record_live",
+    "afk_prune_supervisor_records",
     "afk_heartbeat_file",
     "afk_write_heartbeat_pid",
     "afk_write_heartbeat",
