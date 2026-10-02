@@ -255,8 +255,9 @@ _afk_pid_alive() {
 # Each supervisor RECORDS itself (explicit state, AFK Principle #1) instead of the duplicate-
 # lineage scan inferring lineages from a host-wide `pgrep -fl hub-afk`, which counted a sibling
 # checkout's / a pytest tmp drain's `bash <copy>/hub-afk.sh` as a second live lineage of THIS
-# checkout's drain. One file per lineage, `supervisor-<pid>` = "<copy-path> <arm-epoch>", under
-# the checkout's git common dir (so another checkout can never appear here). The scan reads only
+# checkout's drain. One file per lineage, `supervisor-<pid>` = "<copy-path>\n<arm-epoch>" (path
+# alone on line 1, so a space in it is safe), under the checkout's git common dir (another CLONE
+# never appears here; worktrees share it, as they share .afk-state/.afk-heartbeat). The scan reads only
 # this registry and trusts a record only while its pid is alive AND still runs the recorded copy
 # path (#4: the real process; also defeats pid reuse). AFK_SUPERVISOR_DIR overrides for tests.
 afk_supervisor_dir() {
@@ -268,7 +269,7 @@ afk_supervisor_dir() {
 # Best-effort (#6): a failed write never fails the supervisor it observes.
 afk_register_supervisor() {
   local dir; dir="$(afk_supervisor_dir)"; mkdir -p "$dir" 2>/dev/null || true
-  _afk_atomic_write "$dir/supervisor-$1" "$2 ${3:-}" || true
+  _afk_atomic_write "$dir/supervisor-$1" "$2"$'\n'"${3:-}" || true
 }
 afk_unregister_supervisor() { rm -f "$(afk_supervisor_dir)/supervisor-$1" 2>/dev/null || true; }
 # afk_supervisor_record_live <record-file> -> true only when the record's pid is alive and its
@@ -277,7 +278,7 @@ afk_supervisor_record_live() {
   local file="$1" pid path argv
   pid="${file##*/supervisor-}"
   _afk_pid_alive "$pid" || return 1
-  path="$(head -n1 "$file" 2>/dev/null)"; path="${path%% *}"
+  path="$(head -n1 "$file" 2>/dev/null)"
   [ -n "$path" ] || return 1
   argv="$(LC_ALL=C ps -o command= -p "$pid" 2>/dev/null)" || return 1
   case "$argv" in *"$path"*) return 0 ;; esac

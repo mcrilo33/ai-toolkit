@@ -10738,7 +10738,7 @@ def _spawn_fake_supervisor(root: Path, name: str) -> tuple[subprocess.Popen[byte
 
 def _register(reg: Path, proc: subprocess.Popen[bytes], script: Path) -> None:
     reg.mkdir(exist_ok=True)
-    (reg / f"supervisor-{proc.pid}").write_text(f"{script} 1700000000.{proc.pid}\n")
+    (reg / f"supervisor-{proc.pid}").write_text(f"{script}\n1700000000.{proc.pid}\n")
 
 
 def _dup_status(reg: Path) -> str:
@@ -10834,18 +10834,19 @@ def test_record_with_wrong_copy_path_is_not_a_lineage(tmp_path: Path) -> None:
 def test_drain_registers_while_running_and_unregisters_on_exit(
     spoke_repo: Path, tmp_path: Path
 ) -> None:
-    reg = tmp_path / "registry"
+    # AFK_SUPERVISOR_DIR is left UNSET so the real default is exercised: the record must land
+    # under THIS repo's own git common dir, never a host-wide location.
+    reg = spoke_repo / ".git" / ".afk-supervisors"
     bp = tmp_path / "batch-plan.sh"
     bp.write_text("#!/usr/bin/env bash\nsleep 3\n")
     bp.chmod(0o755)
     env = {
-        **os.environ,
+        **{k: v for k, v in os.environ.items() if k != "AFK_SUPERVISOR_DIR"},
         "TZ": "UTC",
         "TMPDIR": str(tmp_path),
         "AFK_STATE": str(tmp_path / "state"),
         "AFK_HEARTBEAT": str(tmp_path / "heartbeat"),
         "AFK_STATE_DIR": str(tmp_path / "statedir"),
-        "AFK_SUPERVISOR_DIR": str(reg),
         "AFK_TICK_SECONDS": "1",
         "AI_TOOLKIT_OTEL": "0",
         "BATCH_PLAN": str(bp),
@@ -10867,9 +10868,14 @@ def test_drain_registers_while_running_and_unregisters_on_exit(
         text=True,
     )
     hits = _wait_for_glob(reg, "supervisor-*")
+    live = _call(
+        "_afk_supervisor_pids",
+        env={"AFK_SUPERVISOR_DIR": str(reg), "AFK_SUPERVISOR_PIDS_CMD": ""},
+    ).stdout.split()
     stdout, stderr = proc.communicate(timeout=60)
 
     assert hits, f"the running drain never registered itself\n{stderr}"
+    assert str(proc.pid) in live, f"a real drain's own record must read live: {live}"
     assert proc.returncode == 0, f"rc={proc.returncode}\nstdout={stdout}\nstderr={stderr}"
     assert not list(reg.glob("supervisor-*")), "the drain must unregister on exit"
 

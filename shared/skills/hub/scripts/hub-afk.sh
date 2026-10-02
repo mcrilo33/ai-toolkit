@@ -916,7 +916,7 @@ main() {
       afk_interruptible_sleep "$AFK_TICK_SECONDS"
     fi
   done
-  afk_unregister_supervisor "$$"
+  [ "$once" -eq 0 ] && afk_unregister_supervisor "$$"
   return 0
 }
 
