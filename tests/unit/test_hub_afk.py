@@ -95,6 +95,9 @@ def _isolated_afk_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     # (e.g. `== "/afk: off"`) would flakily gain a WARNING line. Pin it to a silent scan; the
     # dedicated duplicate-lineage tests override it explicitly with their own pid list.
     monkeypatch.setenv("AFK_SUPERVISOR_PIDS_CMD", "true")
+    # #370: every drain now records itself in a per-checkout supervisor registry; pin it to the
+    # test's tmp so a real drain launched by a test never writes into the REAL <git-common-dir>.
+    monkeypatch.setenv("AFK_SUPERVISOR_DIR", str(tmp_path / "supervisors"))
     # Neutralize the #251 tier-2 hub-watchdog co-arm by default: _afk_spawn_watchdog now
     # co-arms the OS-level hub-watchdog, and without this pin the real-path spawn test would
     # nohup a real daemon writing a pidfile into the REAL <git-common-dir>. A no-op seam keeps
@@ -10711,6 +10714,164 @@ def test_status_no_duplicate_warning_for_single_lineage(tmp_path: Path) -> None:
     )
 
     assert "supervisor lineages" not in result.stdout, result.stdout
+
+
+# ── #370: duplicate-lineage scan is bound to THIS checkout's supervisor registry ──
+# The #252 scan used a host-wide `pgrep -fl hub-afk`, so a spoke's pytest drain (or any process
+# whose argv ends in `/hub-afk.sh`) read as a second live lineage of the hub's drain. Lineages are
+# now RECORDED by each supervisor in `<git-common-dir>/.afk-supervisors/supervisor-<pid>` and the
+# scan reads only that registry. These tests use the REAL enumeration path (no
+# AFK_SUPERVISOR_PIDS_CMD) with real long-lived processes.
+
+
+def _spawn_fake_supervisor(root: Path, name: str) -> tuple[subprocess.Popen[bytes], Path]:
+    """A live process shaped like a supervisor: `bash <root>/<name>/hub-afk.sh drain`."""
+    d = root / name
+    d.mkdir()
+    script = d / "hub-afk.sh"
+    # the trailing no-op stops bash exec-optimising the last command, which would replace the
+    # `bash <script>` argv with `sleep 60` and hide the process from an argv scan
+    script.write_text("sleep 60\n:\n")
+    proc = subprocess.Popen(["bash", str(script), "drain"])
+    return proc, script
+
+
+def _register(reg: Path, proc: subprocess.Popen[bytes], script: Path) -> None:
+    reg.mkdir(exist_ok=True)
+    (reg / f"supervisor-{proc.pid}").write_text(f"{script} 1700000000.{proc.pid}\n")
+
+
+def _dup_status(reg: Path) -> str:
+    # an empty AFK_SUPERVISOR_PIDS_CMD lifts the autouse pin, so the REAL enumeration runs
+    env = {"AFK_SUPERVISOR_DIR": str(reg), "AFK_SUPERVISOR_PIDS_CMD": ""}
+    return _call("afk_duplicate_supervisor_status", env=env).stdout
+
+
+def test_unregistered_drain_is_not_a_second_lineage(tmp_path: Path) -> None:
+    reg = tmp_path / "registry"
+    hub, hub_script = _spawn_fake_supervisor(tmp_path, "hub-self.AAAA")
+    other, _ = _spawn_fake_supervisor(tmp_path, "hub-self.BBBB")  # a sibling/pytest drain
+    try:
+        _register(reg, hub, hub_script)
+
+        out = _dup_status(reg)
+
+        assert "WARNING" not in out, out
+    finally:
+        hub.kill()
+        other.kill()
+
+
+def test_two_registered_live_lineages_warn(tmp_path: Path) -> None:
+    reg = tmp_path / "registry"
+    a, a_script = _spawn_fake_supervisor(tmp_path, "self.AAAA")
+    b, b_script = _spawn_fake_supervisor(tmp_path, "self.BBBB")
+    try:
+        _register(reg, a, a_script)
+        _register(reg, b, b_script)
+
+        out = _dup_status(reg)
+
+        assert "2 live supervisor lineages" in out, out
+        assert str(a.pid) in out and str(b.pid) in out, out
+    finally:
+        a.kill()
+        b.kill()
+
+
+def test_non_supervisor_argv_with_hub_afk_path_is_not_counted(tmp_path: Path) -> None:
+    reg = tmp_path / "registry"
+    hub, hub_script = _spawn_fake_supervisor(tmp_path, "self.AAAA")
+    watched = tmp_path / "other" / "hub-afk.sh"
+    watched.parent.mkdir()
+    watched.write_text("x\n")
+    tail = subprocess.Popen(["tail", "-f", str(watched)])
+    try:
+        _register(reg, hub, hub_script)
+
+        out = _dup_status(reg)
+
+        assert "WARNING" not in out, out
+    finally:
+        hub.kill()
+        tail.kill()
+
+
+def test_dead_pid_record_is_not_a_live_lineage(tmp_path: Path) -> None:
+    reg = tmp_path / "registry"
+    live, live_script = _spawn_fake_supervisor(tmp_path, "self.AAAA")
+    dead, dead_script = _spawn_fake_supervisor(tmp_path, "self.BBBB")
+    try:
+        _register(reg, live, live_script)
+        _register(reg, dead, dead_script)
+        dead.kill()
+        dead.wait()
+
+        out = _dup_status(reg)
+
+        assert "WARNING" not in out, out
+    finally:
+        live.kill()
+
+
+def test_record_with_wrong_copy_path_is_not_a_lineage(tmp_path: Path) -> None:
+    reg = tmp_path / "registry"
+    live, live_script = _spawn_fake_supervisor(tmp_path, "self.AAAA")
+    reused, _ = _spawn_fake_supervisor(tmp_path, "self.BBBB")
+    try:
+        _register(reg, live, live_script)
+        # a record whose pid is alive but now runs something else (pid reuse)
+        _register(reg, reused, tmp_path / "gone" / "hub-afk.sh")
+
+        out = _dup_status(reg)
+
+        assert "WARNING" not in out, out
+    finally:
+        live.kill()
+        reused.kill()
+
+
+def test_drain_registers_while_running_and_unregisters_on_exit(
+    spoke_repo: Path, tmp_path: Path
+) -> None:
+    reg = tmp_path / "registry"
+    bp = tmp_path / "batch-plan.sh"
+    bp.write_text("#!/usr/bin/env bash\nsleep 3\n")
+    bp.chmod(0o755)
+    env = {
+        **os.environ,
+        "TZ": "UTC",
+        "TMPDIR": str(tmp_path),
+        "AFK_STATE": str(tmp_path / "state"),
+        "AFK_HEARTBEAT": str(tmp_path / "heartbeat"),
+        "AFK_STATE_DIR": str(tmp_path / "statedir"),
+        "AFK_SUPERVISOR_DIR": str(reg),
+        "AFK_TICK_SECONDS": "1",
+        "AI_TOOLKIT_OTEL": "0",
+        "BATCH_PLAN": str(bp),
+        "AFK_WATCHDOG_SPAWN_CMD": ":",
+        "AFK_WT_LIB": str(REPO_ROOT / "scripts" / "worktree-lib.sh"),
+        "AFK_ARM_PRECHECK": "0",
+        "AFK_GATE_BROKER": str(
+            REPO_ROOT / "shared" / "skills" / "hub" / "scripts" / "gate-broker.sh"
+        ),
+        "CLAUDE_PROJECTS_DIR": "/nonexistent",
+    }
+
+    proc = subprocess.Popen(
+        ["bash", str(HUB_AFK), "drain"],
+        cwd=spoke_repo,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    hits = _wait_for_glob(reg, "supervisor-*")
+    stdout, stderr = proc.communicate(timeout=60)
+
+    assert hits, f"the running drain never registered itself\n{stderr}"
+    assert proc.returncode == 0, f"rc={proc.returncode}\nstdout={stdout}\nstderr={stderr}"
+    assert not list(reg.glob("supervisor-*")), "the drain must unregister on exit"
 
 
 # ── #250: afk self-update — DETECTION (scope match + land-diff → pending flag) ──

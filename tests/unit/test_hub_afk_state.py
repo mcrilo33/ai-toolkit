@@ -43,6 +43,10 @@ STATE_FUNCTIONS = [
     "_afk_clear_landed_count",
     "_afk_clear_drain_complete",
     "_afk_emit_drain_complete",
+    "afk_supervisor_dir",
+    "afk_register_supervisor",
+    "afk_unregister_supervisor",
+    "afk_supervisor_record_live",
     "afk_heartbeat_file",
     "afk_write_heartbeat_pid",
     "afk_write_heartbeat",
@@ -90,3 +94,26 @@ def test_parse_duration_is_pure() -> None:
     # A pure helper: sanity that the moved code still parses the same duration grammar.
     assert _call("parse_duration 1h30m").stdout.strip() == "5400"
     assert _call("parse_duration 45").stdout.strip() == "2700"
+
+
+def test_register_supervisor_writes_and_unregister_removes_record(tmp_path) -> None:
+    reg = tmp_path / "reg"
+    env = {"AFK_SUPERVISOR_DIR": str(reg)}
+
+    _call("afk_register_supervisor 4242 /x/hub-afk.sh 1700.4242", env=env)
+    written = (reg / "supervisor-4242").read_text()
+    _call("afk_unregister_supervisor 4242", env=env)
+
+    assert written.split() == ["/x/hub-afk.sh", "1700.4242"]
+    assert not (reg / "supervisor-4242").exists()
+
+
+def test_supervisor_record_live_rejects_dead_pid(tmp_path) -> None:
+    reg = tmp_path / "reg"
+    reg.mkdir()
+    rec = reg / "supervisor-999999"
+    rec.write_text("/x/hub-afk.sh 1\n")
+
+    result = _call(f"afk_supervisor_record_live {rec}", env={"AFK_SUPERVISOR_DIR": str(reg)})
+
+    assert result.returncode != 0, "a dead pid's record is never a live lineage"
