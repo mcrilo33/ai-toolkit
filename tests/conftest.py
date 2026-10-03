@@ -101,6 +101,17 @@ for _var in _LEAKED_GIT_HOOK_VARS:
 for _var in [_k for _k in os.environ if _k.startswith("GIT_CONFIG_")]:
     os.environ.pop(_var, None)
 
+# The spoke and gate knob families (issue #385). A spoke session and the pre-push gate export
+# TEST_SELECT_* (the #377 TEST_SELECT_SKIP leak), AI_TOOLKIT_*, AFK_* and WT_* settings that the
+# scripts under test read, so a test inheriting them runs against the operator's tuning instead
+# of the defaults CI sees: green on a dev machine, red on the runner, or the reverse. Drop the
+# whole families once, before the pins below re-set the few the suite needs; a test that wants a
+# knob passes it in its own child env. The per-variable strips further down stay as the
+# documented record of each incident. Regression guard: tests/unit/test_conftest_env_sweep.py.
+_SWEPT_ENV_PREFIXES = ("TEST_SELECT_", "AI_TOOLKIT_", "AFK_", "WT_")
+for _var in [_k for _k in os.environ if _k.startswith(_SWEPT_ENV_PREFIXES)]:
+    os.environ.pop(_var, None)
+
 # A spoke session exports its own role and Orca identity (WT_SPOKE, ORCA_TERMINAL_HANDLE,
 # ORCA_DISPATCH_CAPABILITY), and the pre-push gate runs the suite inside that session. The scripts
 # under test branch on them (spoke-ready.sh blocks in `ask` for a WT_SPOKE session with a terminal
