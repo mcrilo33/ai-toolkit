@@ -500,3 +500,75 @@ class TestIdentityRecord:
         _run(_bash_payload("git commit -m 'feat: implement thing'"), env, linked)
 
         assert _events(telemetry_dir) == []
+
+
+class TestOrcaStatus:
+    """#388: the same witnesses publish the step as the Orca worktree comment, telemetry or not."""
+
+    @staticmethod
+    def _orca_env(tmp_path: Path, telemetry_dir: Path) -> tuple[dict[str, str], Path]:
+        from _orca_stub import install_orca_stub, stub_env
+
+        bindir = tmp_path / "orca-bin"
+        bindir.mkdir()
+        env = {**_env(telemetry_dir, enabled=False), **install_orca_stub(bindir)}
+        env["ORCA_WORKTREE_ID"] = "repo::spoke"
+        return stub_env(bindir, env), bindir
+
+    @staticmethod
+    def _comments(bindir: Path) -> list[str]:
+        from _orca_stub import orca_calls
+
+        return [
+            c[c.index("--comment") + 1] for c in orca_calls(bindir) if c[:2] == ["worktree", "set"]
+        ]
+
+    def test_red_commit_publishes_red(
+        self, repo: Path, tmp_path: Path, telemetry_dir: Path
+    ) -> None:
+        env, bindir = self._orca_env(tmp_path, telemetry_dir)
+        _commit(repo, env, "test: red pin", "Tested-RED: tests/x.py::test_y")
+
+        result = _run(_bash_payload("git commit -m 'test: red pin'"), env, repo)
+
+        assert result.returncode == 0, result.stderr
+        assert self._comments(bindir) == ["cycle: RED"]
+
+    def test_green_commit_publishes_green(
+        self, repo: Path, tmp_path: Path, telemetry_dir: Path
+    ) -> None:
+        env, bindir = self._orca_env(tmp_path, telemetry_dir)
+        _commit(repo, env, "feat: thing")
+
+        _run(_bash_payload("git commit -m 'feat: thing'"), env, repo)
+
+        assert self._comments(bindir) == ["cycle: GREEN"]
+
+    def test_review_artifact_publishes_review(
+        self, repo: Path, tmp_path: Path, telemetry_dir: Path
+    ) -> None:
+        env, bindir = self._orca_env(tmp_path, telemetry_dir)
+
+        _run(_write_payload(str(repo / ".review" / "abc.json")), env, repo)
+
+        assert self._comments(bindir) == ["cycle: review"]
+
+    def test_a_non_witness_call_publishes_nothing(
+        self, repo: Path, tmp_path: Path, telemetry_dir: Path
+    ) -> None:
+        env, bindir = self._orca_env(tmp_path, telemetry_dir)
+
+        _run(_bash_payload("ls"), env, repo)
+
+        assert self._comments(bindir) == []
+
+    def test_outside_orca_and_telemetry_the_hook_stays_a_noop(
+        self, repo: Path, tmp_path: Path, telemetry_dir: Path
+    ) -> None:
+        env, bindir = self._orca_env(tmp_path, telemetry_dir)
+        env.pop("ORCA_WORKTREE_ID")
+        _commit(repo, env, "feat: thing")
+
+        _run(_bash_payload("git commit -m 'feat: thing'"), env, repo)
+
+        assert self._comments(bindir) == []

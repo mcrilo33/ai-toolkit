@@ -1755,3 +1755,81 @@ def test_a_ci_refusal_sends_no_worker_done(spoke: Path, tmp_path: Path, orca_bin
 
     assert result.returncode != 0
     assert _sends(orca_bin) == []
+
+
+# ── per-step Orca worktree status (#388) ──────────────────────────────────────────────
+# Each marker publishes its step as the Orca worktree comment so the sidebar shows where the
+# spoke is. Spoke-only (WT_SPOKE): the hub also runs this script over a spoke (--blocked) and
+# must not relabel its own worktree.
+
+
+def _status_env(tmp_path: Path, base: dict[str, str], *, spoke_role: bool = True):
+    from _orca_stub import install_orca_stub, stub_env
+
+    bindir = tmp_path / "orca-bin"
+    bindir.mkdir()
+    env = {**base, **install_orca_stub(bindir)}
+    env.pop("WT_SPOKE", None)
+    if spoke_role:
+        env["WT_SPOKE"] = OWN
+    return stub_env(bindir, env), bindir
+
+
+def _step_calls(bindir: Path) -> list[list[str]]:
+    from _orca_stub import orca_calls
+
+    return [c for c in orca_calls(bindir) if c[:2] == ["worktree", "set"]]
+
+
+def test_gate_publishes_the_plan_gate_step(spoke: Path, tmp_path: Path) -> None:
+    env, bindir = _status_env(tmp_path, _GIT_ENV)
+
+    result = _run(spoke, "--gate", "45", env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _step_calls(bindir) == [
+        [
+            "worktree",
+            "set",
+            "--worktree",
+            f"path:{spoke.resolve()}",
+            "--comment",
+            "cycle: plan gate",
+            "--workspace-status",
+            "in-progress",
+            "--json",
+        ]
+    ]
+
+
+def test_ready_publishes_the_ready_step(spoke: Path, tmp_path: Path) -> None:
+    env, bindir = _status_env(tmp_path, _GIT_ENV)
+
+    result = _run(spoke, "45", env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [c[c.index("--comment") + 1] for c in _step_calls(bindir)] == ["cycle: ready"]
+
+
+@pytest.mark.parametrize(("runs", "step"), [(_PENDING, "CI pending"), (_FAILED, "CI failed")])
+def test_a_ci_refused_ready_publishes_the_ci_step(
+    spoke: Path, tmp_path: Path, runs: str, step: str
+) -> None:
+    env, _ = _ci_env(tmp_path, runs)
+    env, bindir = _status_env(tmp_path, env)
+
+    result = _run(spoke, "45", env=env)
+
+    assert result.returncode == 1
+    assert [c[c.index("--comment") + 1] for c in _step_calls(bindir)] == [f"cycle: {step}"]
+
+
+def test_a_marker_outside_a_spoke_never_touches_the_worktree_comment(
+    spoke: Path, tmp_path: Path
+) -> None:
+    env, bindir = _status_env(tmp_path, _GIT_ENV, spoke_role=False)
+
+    result = _run(spoke, "--blocked", "45", env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _step_calls(bindir) == []

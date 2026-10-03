@@ -754,3 +754,54 @@ def test_identity_reads_survive_set_e_without_an_identity_file(tmp_path: Path) -
     )
 
     assert proc.stdout.strip() == "[]"
+
+
+# --- per-step worktree status (#388) -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("step", "status"),
+    [
+        ("plan gate", "in-progress"),
+        ("RED", "in-progress"),
+        ("GREEN", "in-progress"),
+        ("review", "in-review"),
+        ("pushed", "in-review"),
+        ("CI pending", "in-review"),
+        ("CI failed", "in-review"),
+        ("ready", "in-review"),
+        ("blocked", "in-progress"),
+    ],
+)
+def test_step_status_publishes_the_step_as_the_worktree_comment_and_board_column(
+    tmp_path: Path, step: str, status: str
+) -> None:
+    wt = _wt(tmp_path)
+
+    proc, bindir = _run(tmp_path, f'orca_step_status "{wt}" "{step}"')
+
+    assert proc.returncode == 0, proc.stderr
+    assert orca_calls(bindir) == [
+        [
+            "worktree",
+            "set",
+            "--worktree",
+            f"path:{wt}",
+            "--comment",
+            f"cycle: {step}",
+            "--workspace-status",
+            status,
+            "--json",
+        ]
+    ]
+
+
+def test_step_status_never_fails_its_caller(tmp_path: Path) -> None:
+    wt = _wt(tmp_path)
+    scenario = {"worktree set": [{"rc": 1, "out": {"ok": False}, "stderr": "boom"}]}
+
+    refused, _ = _run(tmp_path, f'orca_step_status "{wt}" RED', scenario=scenario)
+    absent, _ = _run(tmp_path / "none", f'orca_step_status "{wt}" RED', stub=False)
+
+    assert refused.returncode == 0, refused.stderr
+    assert absent.returncode == 0, absent.stderr

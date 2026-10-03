@@ -354,3 +354,35 @@ def test_ready_force_emits_despite_unmet_precondition(spoke: Path, remote: Path)
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert _remote_has_ref(remote, "refs/tags/ready/37")
+
+
+# ── per-step Orca worktree status (#388) ─────────────────────────────────────
+
+
+def test_push_publishes_the_pushed_step_to_the_orca_worktree_comment(
+    spoke: Path, tmp_path: Path
+) -> None:
+    from _orca_stub import install_orca_stub, orca_calls, stub_env
+
+    bindir = tmp_path / "orca-bin"
+    bindir.mkdir()
+    env = stub_env(bindir, {**_GIT_ENV, **install_orca_stub(bindir), "WT_SPOKE": OWN})
+
+    result = subprocess.run(
+        ["bash", str(SPOKE_PUSH)], cwd=str(spoke), capture_output=True, text=True, env=env
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [c for c in orca_calls(bindir) if c[:2] == ["worktree", "set"]] == [
+        [
+            "worktree",
+            "set",
+            "--worktree",
+            f"path:{spoke.resolve()}",
+            "--comment",
+            "cycle: pushed",
+            "--workspace-status",
+            "in-review",
+            "--json",
+        ]
+    ]

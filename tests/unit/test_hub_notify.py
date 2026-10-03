@@ -1,9 +1,8 @@
 """Unit tests for shared/skills/hub/scripts/hub-notify.sh.
 
-The hub is the single notifier (issue #146): spokes silence their own idle
-notifications, and the hub fires ONE OS notification per NEW lifecycle
-transition — a `gate/<N>` (parked), `ready/<N>` (done), or `blocked/<N>`
-(needs a human) marker tag. Dedupe mirrors hub-ready-watch: a persisted
+The hub notifies on drain-level events only (issues #146, #388): Orca notifies natively when
+a spoke's agent is waiting or done, so the hub fires ONE OS notification per NEW `blocked/<N>`
+(needs a human) marker tag, plus the warned / budget / drain-complete records. Dedupe mirrors hub-ready-watch: a persisted
 last-seen set keyed on "<tag> <sha>", so a brand-new tag OR a force-moved one
 (git tag -f after another push) counts as a fresh transition, and a steady
 state fires nothing.
@@ -133,71 +132,16 @@ def _run(
     return proc, messages
 
 
-def test_new_ready_marker_fires_once_with_land_action(hub: Path, tmp_path: Path) -> None:
-    _git(hub, "tag", "ready/1", "feature/1-work")
+def test_spoke_gate_and_ready_markers_no_longer_ping(hub: Path, tmp_path: Path) -> None:
+    # Orca notifies natively when a spoke's agent is waiting or done (#388), so the hub pings
+    # only drain-level events: a gate or ready marker fires nothing.
+    _git(hub, "tag", "-a", "-m", "plan", "gate/1", "feature/1-work")
+    _git(hub, "tag", "ready/2", "feature/1-work")
 
     proc, messages = _run(hub, tmp_path)
 
     assert proc.returncode == 0
-    assert len(messages) == 1
-    assert "#1" in messages[0]
-    assert "/land 1" in messages[0]
-
-
-def test_new_gate_marker_fires_with_approve_action(hub: Path, tmp_path: Path) -> None:
-    _git(hub, "tag", "-a", "-m", "plan", "gate/1", "feature/1-work")
-
-    _proc, messages = _run(hub, tmp_path)
-
-    assert len(messages) == 1
-    assert "#1" in messages[0]
-    assert "parked" in messages[0].lower()
-    assert "approve" in messages[0].lower()
-    # Bind the subject read: the gate word ("plan") comes from %(contents:subject),
-    # not the "gate" fallback — asserting it keeps the derivation honest.
-    assert "plan" in messages[0]
-
-
-def test_gate_marker_points_to_qcm_surface_when_present(hub: Path, tmp_path: Path) -> None:
-    # When the gate-broker attended adapter (#155) has written a QCM surface for the
-    # parked gate, the hub-notify ping points the human at it — the announce channel is
-    # hub-notify (NOT hub-status.sh, kept disjoint from #154).
-    _git(hub, "tag", "-a", "-m", "plan", "gate/1", "feature/1-work")
-    qcm_dir = tmp_path / "qcm"
-    qcm_dir.mkdir()
-    (qcm_dir / "qcm-1.md").write_text("# Gate 1 QCM\nsummary\n")
-
-    _proc, messages = _run(hub, tmp_path, env_extra={"GATE_BROKER_QCM_DIR": str(qcm_dir)})
-
-    assert len(messages) == 1
-    assert "#1" in messages[0]
-    assert "qcm" in messages[0].lower(), f"the ping must point at the QCM surface: {messages[0]}"
-
-
-def test_gate_marker_finds_qcm_surface_via_afk_state_dir(hub: Path, tmp_path: Path) -> None:
-    # hub-notify must find a surface written by the broker under AFK_STATE_DIR (the same
-    # override _afk_state_dir/_broker_qcm_dir honor) — the two paths must coincide, or the
-    # ping silently degrades. This locks the default-path contract via the shared knob.
-    _git(hub, "tag", "-a", "-m", "plan", "gate/1", "feature/1-work")
-    statedir = tmp_path / "sd"
-    (statedir / "gate-broker").mkdir(parents=True)
-    (statedir / "gate-broker" / "qcm-1.md").write_text("# Gate 1 QCM\n")
-
-    _proc, messages = _run(hub, tmp_path, env_extra={"AFK_STATE_DIR": str(statedir)})
-
-    assert len(messages) == 1
-    assert "qcm" in messages[0].lower(), messages[0]
-
-
-def test_gate_marker_without_qcm_surface_says_approve(hub: Path, tmp_path: Path) -> None:
-    # No QCM surface yet ⇒ the plain "reply to approve" ping (attended default / PLAN park).
-    _git(hub, "tag", "-a", "-m", "plan", "gate/1", "feature/1-work")
-
-    _proc, messages = _run(hub, tmp_path, env_extra={"GATE_BROKER_QCM_DIR": str(tmp_path / "none")})
-
-    assert len(messages) == 1
-    assert "approve" in messages[0].lower()
-    assert "qcm" not in messages[0].lower()
+    assert messages == []
 
 
 def test_blocked_marker_surfaces_reason_from_body(hub: Path, tmp_path: Path) -> None:
@@ -235,7 +179,7 @@ def test_blocked_marker_without_reason_says_needs_human(hub: Path, tmp_path: Pat
 
 def test_accept_marker_is_not_watched(hub: Path, tmp_path: Path) -> None:
     # accept/<N> is a real sibling marker (human sign-off) spoke-ready.sh emits,
-    # deliberately NOT one of the three notified classes.
+    # deliberately NOT a notified class.
     _git(hub, "tag", "-a", "-m", "accept", "accept/1", "feature/1-work")
 
     proc, messages = _run(hub, tmp_path)
@@ -255,7 +199,7 @@ def test_malformed_tag_is_skipped(hub: Path, tmp_path: Path) -> None:
 
 
 def test_seen_marker_is_not_refired(hub: Path, tmp_path: Path) -> None:
-    _git(hub, "tag", "ready/1", "feature/1-work")
+    _git(hub, "tag", "blocked/1", "feature/1-work")
     seen = tmp_path / "seen"
 
     _first_proc, first = _run(hub, tmp_path, seen_file=seen)
@@ -268,7 +212,7 @@ def test_seen_marker_is_not_refired(hub: Path, tmp_path: Path) -> None:
 
 def test_retagged_marker_refires(hub: Path, tmp_path: Path) -> None:
     seen = tmp_path / "seen"
-    _git(hub, "tag", "ready/1", "feature/1-work")
+    _git(hub, "tag", "blocked/1", "feature/1-work")
     _proc, before = _run(hub, tmp_path, seen_file=seen)
 
     # Spoke pushes more and re-tags at the new tip (git tag -f) → fresh sha.
@@ -276,7 +220,7 @@ def test_retagged_marker_refires(hub: Path, tmp_path: Path) -> None:
     _git(hub, "checkout", "-q", "feature/1-work")
     _git(hub, "add", "b.txt")
     _git(hub, "commit", "-qm", "feat: b", "-m", "Refs #1")
-    _git(hub, "tag", "-f", "ready/1", "feature/1-work")
+    _git(hub, "tag", "-f", "blocked/1", "feature/1-work")
     _git(hub, "checkout", "-q", "main")
 
     # The captured log accumulates across runs (shared tmp_path notifier), so the
@@ -287,43 +231,21 @@ def test_retagged_marker_refires(hub: Path, tmp_path: Path) -> None:
     assert "#1" in after[-1]
 
 
-def test_each_marker_class_fires_once(hub: Path, tmp_path: Path) -> None:
+def test_only_the_blocked_marker_fires_among_all_classes(hub: Path, tmp_path: Path) -> None:
     _git(hub, "tag", "-a", "-m", "plan", "gate/1", "feature/1-work")
     _git(hub, "tag", "ready/2", "feature/1-work")
     _git(hub, "tag", "-a", "-m", "stuck", "blocked/3", "feature/1-work")
 
     _proc, messages = _run(hub, tmp_path)
 
-    assert len(messages) == 3
-    joined = "\n".join(messages)
-    assert "#1" in joined
-    assert "#2" in joined
-    assert "#3" in joined
+    assert len(messages) == 1
+    assert "#3" in messages[0]
 
 
 def test_no_markers_fires_nothing(hub: Path, tmp_path: Path) -> None:
     proc, messages = _run(hub, tmp_path)
 
     assert proc.returncode == 0
-    assert messages == []
-
-
-# Mode-aware gating (issue #146): under a live /afk drain the answerer services
-# gate parks and the drain auto-lands ready spokes, so only blocked/<N> (the
-# escalation a human must act on) pings. Attended, every class pings.
-def test_afk_suppresses_gate_ping(hub: Path, tmp_path: Path) -> None:
-    _git(hub, "tag", "-a", "-m", "plan", "gate/1", "feature/1-work")
-
-    _proc, messages = _run(hub, tmp_path, afk=True)
-
-    assert messages == []
-
-
-def test_afk_suppresses_ready_ping(hub: Path, tmp_path: Path) -> None:
-    _git(hub, "tag", "ready/1", "feature/1-work")
-
-    _proc, messages = _run(hub, tmp_path, afk=True)
-
     assert messages == []
 
 
@@ -335,109 +257,6 @@ def test_afk_still_fires_blocked(hub: Path, tmp_path: Path) -> None:
     assert len(messages) == 1
     assert "#1" in messages[0]
     assert "BLOCKED" in messages[0]
-
-
-def test_attended_fires_gate_when_no_afk_window(hub: Path, tmp_path: Path) -> None:
-    _git(hub, "tag", "-a", "-m", "plan", "gate/1", "feature/1-work")
-
-    _proc, messages = _run(hub, tmp_path, afk=False)
-
-    assert len(messages) == 1
-    assert "parked" in messages[0].lower()
-
-
-# Supervisor-liveness gating (issue #215): the afk-suppression of gate/ready is
-# gated on the drain supervisor actually running — an armed .afk-state whose
-# heartbeat pid is a live process — NOT on .afk-state being merely non-empty. A
-# crashed drain (armed state, dead/absent heartbeat) is STALE and must not
-# suppress, or the operator loses visibility into parked/ready spokes forever.
-def test_stale_drain_absent_heartbeat_does_not_suppress_gate(hub: Path, tmp_path: Path) -> None:
-    # Armed window, no heartbeat file at all → no supervisor behind the state →
-    # the gate ping still fires.
-    state = tmp_path / "stale-afk-state"
-    state.write_text("drain\n")
-    missing_hb = tmp_path / "no-heartbeat"  # never created
-    _git(hub, "tag", "-a", "-m", "plan", "gate/1", "feature/1-work")
-
-    _proc, messages = _run(
-        hub, tmp_path, env_extra={"AFK_STATE": str(state), "AFK_HEARTBEAT": str(missing_hb)}
-    )
-
-    assert len(messages) == 1
-    assert "parked" in messages[0].lower()
-
-
-def test_stale_drain_dead_heartbeat_pid_does_not_suppress_ready(hub: Path, tmp_path: Path) -> None:
-    # Heartbeat present but its pid is gone (supervisor crashed after stamping) →
-    # stale → the ready ping still fires.
-    state = tmp_path / "stale-afk-state"
-    state.write_text("drain\n")
-    hb = tmp_path / "dead-heartbeat"
-    hb.write_text(f"{_dead_pid()} 0\n")
-    _git(hub, "tag", "ready/1", "feature/1-work")
-
-    _proc, messages = _run(
-        hub, tmp_path, env_extra={"AFK_STATE": str(state), "AFK_HEARTBEAT": str(hb)}
-    )
-
-    assert len(messages) == 1
-    assert "/land 1" in messages[0]
-
-
-def test_garbled_heartbeat_pid_does_not_suppress_gate(hub: Path, tmp_path: Path) -> None:
-    # A partially-written heartbeat whose pid field is non-numeric ("12ab") reads as
-    # no live supervisor (mirrors hub-afk's _afk_pid_alive guard) → stale → still fires.
-    state = tmp_path / "stale-afk-state"
-    state.write_text("drain\n")
-    hb = tmp_path / "garbled-heartbeat"
-    hb.write_text("12ab 0\n")
-    _git(hub, "tag", "-a", "-m", "plan", "gate/1", "feature/1-work")
-
-    _proc, messages = _run(
-        hub, tmp_path, env_extra={"AFK_STATE": str(state), "AFK_HEARTBEAT": str(hb)}
-    )
-
-    assert len(messages) == 1
-    assert "parked" in messages[0].lower()
-
-
-def test_afk_suppressed_gate_pings_after_drain_ends(hub: Path, tmp_path: Path) -> None:
-    # A gate suppressed under a LIVE drain is NOT recorded as seen (#215): the ping
-    # is deferred, not lost. Once the drain ends and attended resumes, the still-
-    # present marker fires so the operator regains visibility into the parked spoke.
-    seen = tmp_path / "seen"
-    _git(hub, "tag", "-a", "-m", "plan", "gate/1", "feature/1-work")
-
-    _proc1, first = _run(hub, tmp_path, seen_file=seen, afk=True)
-    _proc2, second = _run(hub, tmp_path, seen_file=seen, afk=False)
-
-    assert first == []  # suppressed while the drain is live
-    assert len(second) == 1  # deferred, then delivered once attended resumes
-    assert "parked" in second[0].lower()
-
-
-def test_afk_suppressed_gate_pings_when_supervisor_dies(hub: Path, tmp_path: Path) -> None:
-    # The exact issue scenario: a park is suppressed under a live drain, then the
-    # supervisor crashes (state stays armed, heartbeat pid gone). Because the
-    # suppressed marker was never recorded seen, the now-stale window lets it fire —
-    # the lost-forever ping is instead delivered on the next poll.
-    seen = tmp_path / "seen"
-    _git(hub, "tag", "-a", "-m", "plan", "gate/1", "feature/1-work")
-
-    _proc1, first = _run(hub, tmp_path, seen_file=seen, afk=True)
-    armed_state = tmp_path / "afk-state"  # written by the afk=True run, still armed
-    dead_hb = tmp_path / "crashed-heartbeat"
-    dead_hb.write_text(f"{_dead_pid()} 0\n")
-    _proc2, second = _run(
-        hub,
-        tmp_path,
-        seen_file=seen,
-        env_extra={"AFK_STATE": str(armed_state), "AFK_HEARTBEAT": str(dead_hb)},
-    )
-
-    assert first == []
-    assert len(second) == 1
-    assert "parked" in second[0].lower()
 
 
 # /afk drain-complete (issue #150): hub-afk writes <git-common-dir>/.afk-drain-complete
@@ -510,19 +329,6 @@ def test_no_drain_complete_file_fires_nothing(hub: Path, tmp_path: Path) -> None
     assert messages == []
 
 
-def test_whitespace_only_afk_state_does_not_suppress(hub: Path, tmp_path: Path) -> None:
-    # Parity with afk_read_state: a whitespace-only .afk-state is NOT armed, so
-    # a gate marker still fires (guards against dropping the non-empty trim).
-    state = tmp_path / "blank-afk-state"
-    state.write_text("   \n")
-    _git(hub, "tag", "-a", "-m", "plan", "gate/1", "feature/1-work")
-
-    _proc, messages = _run(hub, tmp_path, env_extra={"AFK_STATE": str(state)})
-
-    assert len(messages) == 1
-    assert "parked" in messages[0].lower()
-
-
 # --- status-label mirror (issue #236) -----------------------------------------
 # The hub-notify watch loop is the single writer that mirrors spoke-emitted
 # gate/ready/blocked marker transitions onto the GitHub issue's status:* label.
@@ -591,14 +397,14 @@ def test_status_label_flip_is_deduped(hub: Path, tmp_path: Path) -> None:
 
 
 def test_status_label_flips_even_when_ping_afk_suppressed(hub: Path, tmp_path: Path) -> None:
-    # Under a live drain the gate PING is withheld, but the label must still flip —
+    # A gate marker pings nothing (Orca notifies natively), but the label must still flip —
     # the remote issue view must reflect state during a drain.
     _git(hub, "tag", "-a", "-m", "plan", "gate/1", "feature/1-work")
 
     proc, messages = _run(hub, tmp_path, afk=True)
 
     assert proc.returncode == 0, proc.stderr
-    assert messages == [], "the gate ping must be afk-suppressed"
+    assert messages == [], "a gate marker pings nothing; the label still flips"
     edits = _status_edits(tmp_path)
     assert len(edits) == 1 and "--add-label status:gate" in edits[0]
 
