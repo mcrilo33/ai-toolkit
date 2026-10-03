@@ -20,6 +20,7 @@ from _gate_broker_support import (
     _tag_gate_at_head,
 )
 from _orca_stub import install_forbidden_stubs, orca_calls, orca_park
+from _stubs import write_stub
 
 
 @pytest.fixture(autouse=True)
@@ -298,8 +299,7 @@ def _qcm_env(tmp_path: Path) -> tuple[dict[str, str], Path]:
     """Env with a recording spoke-ready stub; returns it with the log the stub appends to."""
     ready_log = tmp_path / "ready.log"
     ready_stub = tmp_path / "spoke-ready.sh"
-    ready_stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
-    ready_stub.chmod(0o755)
+    write_stub(ready_stub, f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
     return {"SPOKE_READY": str(ready_stub)}, ready_log
 
 

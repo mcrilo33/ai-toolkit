@@ -35,6 +35,7 @@ from _ci_gh_support import FAILED_RUNS as _FAILED
 from _ci_gh_support import GREEN_RUNS
 from _ci_gh_support import PENDING_RUNS as _PENDING
 from _ci_gh_support import make_ci_gh as _make_ci_gh
+from _stubs import write_stub
 
 SPOKE_READY = Path(__file__).resolve().parents[2] / "scripts" / "spoke-ready.sh"
 
@@ -898,15 +899,15 @@ def _install_git_shim(tmp_path: Path, *, fail_pushes: str | None = None) -> tupl
             "  fi\n"
         )
     shim = bindir / "git"
-    shim.write_text(
+    write_stub(
+        shim,
         "#!/bin/sh\n"
         'if [ "$1" = push ]; then\n'
         f'  echo "GIT_SSH_COMMAND=[$GIT_SSH_COMMAND] $*" >> "{log}"\n'
         f"{fail_snippet}"
         "fi\n"
-        f'exec "{real_git}" "$@"\n'
+        f'exec "{real_git}" "$@"\n',
     )
-    shim.chmod(0o755)
     return log, bindir
 
 
@@ -1322,13 +1323,13 @@ def test_ready_polls_until_a_pending_run_turns_green(
     ghdir = tmp_path / "flip"
     ghdir.mkdir()
     n = tmp_path / "n"
-    (ghdir / "gh").write_text(
+    write_stub(
+        ghdir / "gh",
         "#!/bin/sh\n"
         f'c=$(cat "{n}" 2>/dev/null || echo 0); c=$((c+1)); echo $c > "{n}"\n'
         'if [ "$c" -ge 2 ]; then s=completed; k=success; else s=in_progress; k=""; fi\n'
-        f'printf \'[{{"status":"%s","conclusion":"%s","url":"{_CI_URL}","databaseId":1}}]\' "$s" "$k"\n'
+        f'printf \'[{{"status":"%s","conclusion":"%s","url":"{_CI_URL}","databaseId":1}}]\' "$s" "$k"\n',
     )
-    (ghdir / "gh").chmod(0o755)
     env = {
         **_GIT_ENV,
         "PATH": f"{ghdir}:{os.environ['PATH']}",
@@ -1419,11 +1420,11 @@ def _install_prepush_hook(
     announce_line = (
         'echo "test-select: running custom suite (TEST_SELECT_CMD)" >&2' if announce else ":"
     )
-    hook.write_text(
+    write_stub(
+        hook,
         f"#!/bin/sh\ncat >/dev/null\n{announce_line}\n"
-        f'printf "%s" "${{TEST_SELECT_CMD-UNSET}}" >> "{seen}"\nexit {exit_code}\n'
+        f'printf "%s" "${{TEST_SELECT_CMD-UNSET}}" >> "{seen}"\nexit {exit_code}\n',
     )
-    hook.chmod(0o755)
     return seen
 
 
@@ -1431,8 +1432,7 @@ def _offline_env(tmp_path: Path) -> dict[str, str]:
     """A PATH where `gh` fails the way an offline machine's does."""
     ghdir = tmp_path / "offline"
     ghdir.mkdir(exist_ok=True)
-    (ghdir / "gh").write_text("#!/bin/sh\nexit 1\n")
-    (ghdir / "gh").chmod(0o755)
+    write_stub(ghdir / "gh", "#!/bin/sh\nexit 1\n")
     return {**_GIT_ENV, "PATH": f"{ghdir}:{os.environ['PATH']}"}
 
 

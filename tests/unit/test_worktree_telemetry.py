@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 from _ci_gh_support import make_ci_gh
 from _orca_stub import install_dispatch_env
+from _stubs import write_stub
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 WORKTREE_NEW = SCRIPTS / "worktree-new.sh"
@@ -312,14 +313,12 @@ class TestWorktreeLandSpoke:
         bindir.mkdir(exist_ok=True)
         for name in ("code",):
             stub = bindir / name
-            stub.write_text("#!/bin/sh\nexit 0\n")
-            stub.chmod(0o755)
+            write_stub(stub, "#!/bin/sh\nexit 0\n")
         env = _tele_env(telemetry_dir)
         # The land waits for a green CI run on the SHA (#378): a green `gh` goes first.
         env["PATH"] = f"{make_ci_gh()}:{bindir}:{os.environ['PATH']}"
         suite = bindir / "suite"
-        suite.write_text("#!/bin/sh\nexit 0\n")
-        suite.chmod(0o755)
+        write_stub(suite, "#!/bin/sh\nexit 0\n")
 
         res = _run(WORKTREE_LAND, hub, env, "9", "--skip-tests")
 
@@ -380,8 +379,7 @@ class TestWorktreeScriptSpans:
         bindir.mkdir(exist_ok=True)
         for name in ("code",):
             stub = bindir / name
-            stub.write_text("#!/bin/sh\nexit 0\n")
-            stub.chmod(0o755)
+            write_stub(stub, "#!/bin/sh\nexit 0\n")
         env = _tele_env(telemetry_dir)
         # The land waits for a green CI run on the SHA (#378): a green `gh` goes first.
         env["PATH"] = f"{make_ci_gh()}:{bindir}:{os.environ['PATH']}"

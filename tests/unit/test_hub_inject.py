@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 from _orca_stub import install_forbidden_stubs, orca_calls, orca_park, orca_scenario
+from _stubs import write_stub
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "darwin", reason="hub-inject.sh targets the macOS BSD-stat control plane"
@@ -118,6 +119,11 @@ def _scenario(orca_bin: Path, wt: Path, **extra: list[dict]) -> None:
 
 def _sends(orca_bin: Path) -> list[list[str]]:
     return [c for c in orca_calls(orca_bin) if c[:2] == ["terminal", "send"]]
+
+
+def _tlog(state_dir: Path, issue: int) -> str:
+    p = state_dir / "transitions" / f"{issue}.jsonl"
+    return p.read_text() if p.is_file() else ""
 
 
 def test_deliver_reply_acks_the_recorded_message_id(tmp_path: Path, orca_bin: Path) -> None:
@@ -519,8 +525,7 @@ def _stat_stub_path(tmp_path: Path, stub_body: str) -> str:
     bindir = tmp_path / "stat-stub-bin"
     bindir.mkdir(exist_ok=True)
     stub = bindir / "stat"
-    stub.write_text(stub_body)
-    stub.chmod(0o755)
+    write_stub(stub, stub_body)
     return f"{bindir}:{os.environ['PATH']}"
 
 
@@ -578,11 +583,6 @@ def test_transcript_sizes_survives_both_stat_flavors(tmp_path: Path, stub: str) 
 
 
 # -- #300 step 3b: delivery-event writers ---------------------------------------------------
-
-
-def _tlog(state_dir: Path, issue: int) -> str:
-    p = state_dir / "transitions" / f"{issue}.jsonl"
-    return p.read_text() if p.is_file() else ""
 
 
 def test_hi_issue_for_wt_prefers_the_explicit_override(tmp_path: Path) -> None:

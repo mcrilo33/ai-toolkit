@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from _stubs import write_stub
 from bash_session import BashSession, fresh_call
 
 # gate-broker.sh, like hub-afk.sh, targets the macOS control plane (BSD stat / tmux).
@@ -158,19 +159,6 @@ def _result_event(text: str) -> str:
 # ── subtask C: attended QCM surface + interactive per-gate resolver ────────────
 
 
-def _write_warmed_stub(path: Path, body: str) -> None:
-    """Write an executable bash stub (`body` follows the shebang) and exec it once, `--warm`.
-
-    A freshly written script's FIRST exec can take seconds under xdist (macOS vets each new
-    executable) while a re-exec takes ~10ms (#374) -- longer than the bounded waits the stubbed
-    commands run under. The warm-up exec leaves a `<path>.warm` marker and runs none of `body`.
-    """
-    guard = '[ "${1:-}" = "--warm" ] && { : > "$0.warm"; exit 0; }\n'
-    path.write_text("#!/usr/bin/env bash\n" + guard + body)
-    path.chmod(0o755)
-    subprocess.run([str(path), "--warm"], check=True)
-
-
 # ── subtask D: automatable-decisions log + codification pass ───────────────────
 
 
@@ -207,7 +195,8 @@ def _install_fake_claude(fake_bin: Path, decision: str) -> None:
             "message": {"content": [{"type": "text", "text": "reasoning about the gate"}]},
         }
     )
-    (fake_bin / "claude").write_text(
+    write_stub(
+        fake_bin / "claude",
         "#!/usr/bin/env bash\n"
         "persist=1\n"
         'for a in "$@"; do [ "$a" = "--no-session-persistence" ] && persist=0; done\n'
@@ -220,11 +209,9 @@ def _install_fake_claude(fake_bin: Path, decision: str) -> None:
         '  mkdir -p "$base/$slug"\n'
         f"  printf '%s\\n' '{reasoner_record}' > \"$base/$slug/reasoner-transcript.jsonl\"\n"
         "fi\n"
-        f"printf '%s' '{decision}'\n"
+        f"printf '%s' '{decision}'\n",
     )
-    (fake_bin / "claude").chmod(0o755)
-    (fake_bin / "gh").write_text('#!/usr/bin/env bash\necho "T\\n\\nbody"\n')
-    (fake_bin / "gh").chmod(0o755)
+    write_stub(fake_bin / "gh", '#!/usr/bin/env bash\necho "T\\n\\nbody"\n')
 
 
 # ── issue #271: a FAILED gate emission must not latch a phantom park ───────────
@@ -319,12 +306,10 @@ def _gate_broker_env(spoke_repo: Path, tmp_path: Path, *, prompt_log: Path) -> d
 
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
-    (fake_bin / "gh").write_text('#!/usr/bin/env bash\necho "T\\n\\nbody"\n')
-    (fake_bin / "gh").chmod(0o755)
+    write_stub(fake_bin / "gh", '#!/usr/bin/env bash\necho "T\\n\\nbody"\n')
 
     ready_stub = tmp_path / "spoke-ready.sh"
-    ready_stub.write_text("#!/usr/bin/env bash\ntrue\n")
-    ready_stub.chmod(0o755)
+    write_stub(ready_stub, "#!/usr/bin/env bash\ntrue\n")
 
     return {
         "CLAUDE_PROJECTS_DIR": str(projects),

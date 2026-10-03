@@ -26,6 +26,7 @@ from _orca_stub import (
     orca_park,
     orca_scenario,
 )
+from _stubs import write_stub
 
 
 @pytest.fixture(autouse=True)
@@ -320,8 +321,7 @@ def test_broker_service_gate_replies_with_the_reasoners_answer(
     _install_fake_claude(Path(reasoner_env["_FAKE_BIN"]), "ANSWER: Approved - use Redis.")
     ready_log = tmp_path / "ready.log"
     ready_stub = tmp_path / "spoke-ready.sh"
-    ready_stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
-    ready_stub.chmod(0o755)
+    write_stub(ready_stub, f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
     env = {**reasoner_env, "SPOKE_READY": str(ready_stub), "AFK_STATE_DIR": str(tmp_path / "sd")}
 
     result = _call(f"broker_service_gate '{spoke_repo}' 5 unattended", env=env)
@@ -349,8 +349,7 @@ def test_decide_permission_logs_escalate_verdict(
     statedir = tmp_path / "sd"
     statedir.mkdir()
     ready_stub = tmp_path / "spoke-ready.sh"
-    ready_stub.write_text("#!/usr/bin/env bash\ntrue\n")
-    ready_stub.chmod(0o755)
+    write_stub(ready_stub, "#!/usr/bin/env bash\ntrue\n")
     env = {
         "AFK_STATE_DIR": str(statedir),
         "SPOKE_READY": str(ready_stub),
@@ -834,8 +833,7 @@ def _stat_stub_path(tmp_path: Path, stub_body: str) -> str:
     bindir = tmp_path / "stat-stub-bin"
     bindir.mkdir(exist_ok=True)
     stub = bindir / "stat"
-    stub.write_text(stub_body)
-    stub.chmod(0o755)
+    write_stub(stub, stub_body)
     return f"{bindir}:{os.environ['PATH']}"
 
 

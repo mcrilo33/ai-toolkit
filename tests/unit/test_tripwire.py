@@ -40,6 +40,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from _stubs import write_stub
 
 HOOKS = Path(__file__).resolve().parents[2] / "shared" / "hooks"
 UTILS = HOOKS / "lib" / "utils.sh"
@@ -537,11 +538,8 @@ def _make_pytest_stub(bindir: Path, body: str) -> None:
     bindir.mkdir(parents=True, exist_ok=True)
     # The stub leaves STUB_RAN behind so a "passes" test can prove the gate really ran it
     # (an unmapped diff runs nothing since #378, which would pass those tests vacuously).
-    (bindir / "pytest").write_text(
-        '#!/bin/sh\ncase "$1" in --help|-h) echo "usage: pytest"; exit 0 ;; esac\n'
-        f'echo ran >> "{bindir}/STUB_RAN"\n{body}\nexit 0\n'
-    )
-    (bindir / "pytest").chmod(0o755)
+    write_stub(bindir / "pytest", '#!/bin/sh\ncase "$1" in --help|-h) echo "usage: pytest"; exit 0 ;; esac\n'
+        f'echo ran >> "{bindir}/STUB_RAN"\n{body}\nexit 0\n')
 
 
 def _run_select(

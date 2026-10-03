@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 from _ci_gh_support import CI_URL, FAILED_RUNS, GREEN_RUNS, PENDING_RUNS
 from _orca_stub import orca_calls, orca_scenario
+from _stubs import write_stub
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKTREE_LAND = _REPO_ROOT / "scripts" / "worktree-land.sh"
@@ -173,44 +174,32 @@ def _run_land(
         if ci_green_only_for
         else ""
     )
-    gh_stub.write_text(
-        "#!/bin/sh\n"
+    write_stub(gh_stub, "#!/bin/sh\n"
         f'printf "%s\\n" "$*" >> "{logs["gh"]}"\n'
         f"{only_for}"
         f"case \"$*\" in *\"run list\"*) printf '%s' '{ci_runs}'; exit 0 ;; esac\n"
         f'case "$*" in *"issue view"*state*) printf "%s\\n" "{issue_state}" ;; esac\n'
-        f"exit {gh_exit}\n"
-    )
-    gh_stub.chmod(0o755)
+        f"exit {gh_exit}\n")
     if no_gh:
         gh_stub.unlink()
     pytest_stub = bindir / "pytest"
-    pytest_stub.write_text(
-        f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{logs["pytest"]}"\n'
+    write_stub(pytest_stub, f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{logs["pytest"]}"\n'
         f"{pytest_side_effect}\n"
-        f"exit {pytest_exit}\n"
-    )
-    pytest_stub.chmod(0o755)
+        f"exit {pytest_exit}\n")
     if stub_python312:
         py_stub = bindir / "python3.12"
-        py_stub.write_text(
-            "#!/bin/sh\n"
+        write_stub(py_stub, "#!/bin/sh\n"
             f'printf "CALL %s\\n" "$*" >> "{logs["python3.12"]}"\n'
             f'env | grep -E "^LANGFUSE_" >> "{logs["python3.12"]}" || true\n'
             # With ORCA_CALLS_LOG set, the ingest also leaves its place in the orca call order.
             '[ -z "$ORCA_CALLS_LOG" ] || printf \'["INGEST"]\\n\' >> "$ORCA_CALLS_LOG"\n'
-            "exit 0\n"
-        )
-        py_stub.chmod(0o755)
+            "exit 0\n")
     if stub_curl:
         curl_stub = bindir / "curl"
-        curl_stub.write_text(
-            "#!/bin/sh\n"
+        write_stub(curl_stub, "#!/bin/sh\n"
             f'printf "ARGV %s\\n" "$*" >> "{logs["curl"]}"\n'
             f'cat >> "{logs["curl"]}"\nprintf "\\n" >> "{logs["curl"]}"\n'
-            "exit 0\n"
-        )
-        curl_stub.chmod(0o755)
+            "exit 0\n")
     env = {**_GIT_ENV, "PATH": f"{bindir}:{os.environ['PATH']}"}
     env.pop("TMUX", None)
     for var in ("LANGFUSE_BASIC_AUTH", "LANGFUSE_HOST", "AI_TOOLKIT_OTEL_SPAN_ENDPOINT"):
@@ -253,8 +242,7 @@ def _install_prepush_stub(hub: Path, *, exit_code: int = 0, env_log: Path | None
         'echo "test-select: running custom suite (TEST_SELECT_CMD)" >&2\n'
     )
     body += f"exit {exit_code}\n"
-    hook.write_text(body)
-    hook.chmod(0o755)
+    write_stub(hook, body)
 
 
 def _local_branches(hub: Path) -> list[str]:
@@ -290,12 +278,9 @@ def _fetch_fail_git_shim(tmp_path: Path) -> None:
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
     shim = bindir / "git"
-    shim.write_text(
-        "#!/bin/sh\n"
+    write_stub(shim, "#!/bin/sh\n"
         'if [ "$1" = fetch ]; then echo "fatal: unable to access origin (stubbed)" >&2; exit 128; fi\n'
-        f'exec "{real_git}" "$@"\n'
-    )
-    shim.chmod(0o755)
+        f'exec "{real_git}" "$@"\n')
 
 
 # --- happy path ----------------------------------------------------------------
@@ -320,8 +305,7 @@ def test_land_returns_cleanup_sentinel_when_teardown_fails_after_push(
     # stamp blocked over merged code). WT_DONE seams the worktree-done teardown to a failing stub.
     _make_spoke(hub, tmp_path, "feature/1-done", push=True)
     fail_done = tmp_path / "fail-done.sh"
-    fail_done.write_text("#!/bin/sh\necho 'teardown boom' >&2\nexit 1\n")
-    fail_done.chmod(0o755)
+    write_stub(fail_done, "#!/bin/sh\necho 'teardown boom' >&2\nexit 1\n")
 
     proc, _ = _run_land(hub, tmp_path, "1", extra_env={"WT_DONE": str(fail_done)})
 
@@ -966,8 +950,7 @@ def _install_pre_receive(
     if decline:
         body += f'echo "{stderr_line}" >&2\nexit 1\n'
     body += "exit 0\n"
-    hook.write_text(body)
-    hook.chmod(0o755)
+    write_stub(hook, body)
 
 
 def test_remote_policy_rejection_rolls_back_without_retry(hub: Path, tmp_path: Path) -> None:
@@ -977,13 +960,10 @@ def test_remote_policy_rejection_rolls_back_without_retry(hub: Path, tmp_path: P
     pre_sha = _git(hub, "rev-parse", "HEAD").strip()
     ref_log = tmp_path / "pre-receive-refs.log"
     hook = tmp_path / "remote.git" / "hooks" / "pre-receive"
-    hook.write_text(
-        "#!/bin/sh\n"
+    write_stub(hook, "#!/bin/sh\n"
         f'while read -r _o _n ref; do echo "$ref" >> "{ref_log}"; done\n'
         'echo "protected branch hook declined" >&2\n'
-        "exit 1\n"
-    )
-    hook.chmod(0o755)
+        "exit 1\n")
 
     proc, _ = _run_land(hub, tmp_path, "1")
 
@@ -1001,12 +981,9 @@ def test_ship_push_carries_keepalive(hub: Path, tmp_path: Path) -> None:
     bindir.mkdir(exist_ok=True)
     push_log = tmp_path / "push-invocations.log"
     shim = bindir / "git"
-    shim.write_text(
-        "#!/bin/sh\n"
+    write_stub(shim, "#!/bin/sh\n"
         f'if [ "$1" = push ]; then echo "GIT_SSH_COMMAND=[$GIT_SSH_COMMAND] $*" >> "{push_log}"; fi\n'
-        f'exec "{real_git}" "$@"\n'
-    )
-    shim.chmod(0o755)
+        f'exec "{real_git}" "$@"\n')
     _make_spoke(hub, tmp_path, "feature/1-shipkeep", push=True, ready=True)
 
     proc, _ = _run_land(hub, tmp_path, "1")
@@ -1372,8 +1349,7 @@ def _noop_wt_done(tmp_path: Path) -> Path:
     """A no-op worktree-done stub so a land keeps the worktree for post-land inspection."""
     stub = tmp_path / "bin" / "wt-done-noop.sh"
     stub.parent.mkdir(exist_ok=True)
-    stub.write_text("#!/bin/sh\nexit 0\n")
-    stub.chmod(0o755)
+    write_stub(stub, "#!/bin/sh\nexit 0\n")
     return stub
 
 
@@ -2013,8 +1989,7 @@ def _stub_bindir(bindir: Path, sandbox: Path) -> dict[str, str]:
             body += f"case \"$*\" in *\"run list\"*) printf '%s' '{GREEN_RUNS}' ;; esac\n"
             body += 'case "$*" in *"issue view"*state*) printf "OPEN\\n" ;; esac\n'
         body += "exit 0\n"
-        (bindir / name).write_text(body)
-        (bindir / name).chmod(0o755)
+        write_stub(bindir / name, body)
     env = {**_GIT_ENV, "PATH": f"{bindir}:{os.environ['PATH']}"}
     env["AFK_TELEMETRY_CONF"] = str(sandbox / "no-such-conf")
     for var in (
@@ -2073,8 +2048,7 @@ def test_nonff_push_rejection_recovers_by_re_syncing_the_spoke_and_re_waiting_fo
     advanced = tmp_path / "origin-advanced"
     remote = tmp_path / "remote.git"
     hook = hub / ".git" / "hooks" / "pre-push"
-    hook.write_text(
-        "#!/bin/sh\n"
+    write_stub(hook, "#!/bin/sh\n"
         # On the FIRST main push only, a sibling wins the race by advancing origin/main.
         f'if [ ! -f "{advanced}" ]; then\n'
         f'  touch "{advanced}"\n'
@@ -2087,9 +2061,7 @@ def test_nonff_push_rejection_recovers_by_re_syncing_the_spoke_and_re_waiting_fo
         '    && git commit -qm "feat: sibling" -m "Refs #0" \\\n'
         "    && git push -q origin main ) >/dev/null 2>&1 || exit 0\n"
         "fi\n"
-        "exit 0\n"
-    )
-    hook.chmod(0o755)
+        "exit 0\n")
 
     # The first push is skipped (CI-proven), so the hook only races a LOCAL-gated land.
     proc, logs = _run_land(hub, tmp_path, "1", "--local-gate")
@@ -2122,8 +2094,7 @@ def test_nonff_push_rejection_in_ci_mode_re_syncs_and_re_checks_ci(
     sib = tmp_path / "sib-clone"
     # A git shim that advances origin/main out-of-band just before the FIRST `push origin main`.
     shim = bindir / "git"
-    shim.write_text(
-        "#!/bin/sh\n"
+    write_stub(shim, "#!/bin/sh\n"
         'if [ "$1" = push ] && [ "$2" = origin ] && [ "$3" = main ] && [ ! -f "' + str(advanced) + '" ]; then\n'
         f'  touch "{advanced}"\n'
         f'  "{real_git}" clone -q "{remote}" "{sib}" >/dev/null 2>&1\n'
@@ -2132,9 +2103,7 @@ def test_nonff_push_rejection_in_ci_mode_re_syncs_and_re_checks_ci(
         f'    && "{real_git}" add sib.txt && "{real_git}" commit -qm "feat: sibling" -m "Refs #0" \\\n'
         f'    && "{real_git}" push -q origin main ) >/dev/null 2>&1\n'
         "fi\n"
-        f'exec "{real_git}" "$@"\n'
-    )
-    shim.chmod(0o755)
+        f'exec "{real_git}" "$@"\n')
 
     proc, logs = _run_land(hub, tmp_path, "1")
 
@@ -2193,11 +2162,8 @@ def test_failed_spoke_push_leaves_the_spoke_as_it_was(hub: Path, tmp_path: Path)
     tip = _git(wt, "rev-parse", "HEAD").strip()
     _diverge_hub(hub)
     hook = tmp_path / "remote.git" / "hooks" / "pre-receive"
-    hook.write_text(
-        '#!/bin/sh\nwhile read -r _o _n ref; do\n  case "$ref" in refs/heads/feature/*) '
-        'echo "declined" >&2; exit 1 ;; esac\ndone\nexit 0\n'
-    )
-    hook.chmod(0o755)
+    write_stub(hook, '#!/bin/sh\nwhile read -r _o _n ref; do\n  case "$ref" in refs/heads/feature/*) '
+        'echo "declined" >&2; exit 1 ;; esac\ndone\nexit 0\n')
 
     proc, _ = _run_land(hub, tmp_path, "1")
 
@@ -2211,8 +2177,7 @@ def test_local_gate_the_hook_never_ran_is_flagged_unverified(hub: Path, tmp_path
     # the log claim the full suite ran.
     _make_spoke(hub, tmp_path, "feature/1-mute", push=True, ready=True)
     hook = hub / ".git" / "hooks" / "pre-push"
-    hook.write_text("#!/bin/sh\nexit 0\n")
-    hook.chmod(0o755)
+    write_stub(hook, "#!/bin/sh\nexit 0\n")
 
     proc, _ = _run_land(hub, tmp_path, "1", "--local-gate")
 
@@ -2226,13 +2191,10 @@ def test_local_gate_ignores_an_inherited_skip(hub: Path, tmp_path: Path) -> None
     seen = tmp_path / "gate-skip.log"
     hook = hub / ".git" / "hooks" / "pre-push"
     # Record the skip flag only for the push that carries the local gate command.
-    hook.write_text(
-        "#!/bin/sh\n"
+    write_stub(hook, "#!/bin/sh\n"
         f'[ -z "${{TEST_SELECT_CMD:-}}" ] || echo "skip=[${{TEST_SELECT_SKIP:-}}]" >> "{seen}"\n'
         'echo "test-select: running custom suite (TEST_SELECT_CMD)" >&2\n'
-        "exit 0\n"
-    )
-    hook.chmod(0o755)
+        "exit 0\n")
 
     proc, _ = _run_land(hub, tmp_path, "1", "--local-gate", extra_env={"TEST_SELECT_SKIP": "1"})
 

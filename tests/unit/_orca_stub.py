@@ -20,6 +20,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from _stubs import write_stub
+
 _STUB = r"""#!__PY__
 import json, os, subprocess, sys
 from pathlib import Path
@@ -302,19 +304,18 @@ def install_forbidden_stubs(bindir: Path) -> Path:
     log.touch()
     for name in ("tmux", "code"):
         exe = bindir / name
-        exe.write_text(f'#!/bin/sh\necho "{name} $*" >> "{log}"\nexit 97\n')
-        exe.chmod(0o755)
+        write_stub(exe, f'#!/bin/sh\necho "{name} $*" >> "{log}"\nexit 97\n')
     git = bindir / "git"
-    git.write_text(
+    write_stub(
+        git,
         "#!/bin/sh\n"
         'for a in "$@"; do\n'
         '  if [ "$prev" = worktree ]; then case "$a" in add|remove|prune)\n'
         f'    echo "git worktree $a" >> "{log}"; exit 97 ;; esac; fi\n'
         '  prev="$a"\n'
         "done\n"
-        f'exec "{shutil.which("git") or "git"}" "$@"\n'
+        f'exec "{shutil.which("git") or "git"}" "$@"\n',
     )
-    git.chmod(0o755)
     return log
 
 

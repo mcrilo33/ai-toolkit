@@ -21,6 +21,7 @@ from _gate_broker_support import (
     _tag_gate_at_head,
 )
 from _orca_stub import orca_calls, orca_park
+from _stubs import write_stub
 
 
 @pytest.fixture(autouse=True)
@@ -62,11 +63,9 @@ def _orca_perm_env(
     fake_bin.mkdir(exist_ok=True)
     ready_log = tmp_path / "ready.log"
     ready_stub = tmp_path / "spoke-ready.sh"
-    ready_stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
-    ready_stub.chmod(0o755)
+    write_stub(ready_stub, f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
     gh = fake_bin / "gh"
-    gh.write_text('#!/usr/bin/env bash\necho "T\\n\\nbody"\n')
-    gh.chmod(0o755)
+    write_stub(gh, '#!/usr/bin/env bash\necho "T\\n\\nbody"\n')
     return {
         "PATH": f"{fake_bin}:{os.environ['PATH']}",
         "AFK_STATE_DIR": str(statedir),
@@ -280,8 +279,7 @@ def test_reasoner_runs_in_isolated_copy_not_live_tree(spoke_repo: Path, tmp_path
     # A write to cwd + a read of a committed file prove both halves.
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
-    (fake_bin / "gh").write_text('#!/usr/bin/env bash\necho "T\\n\\nbody"\n')
-    (fake_bin / "gh").chmod(0o755)
+    write_stub(fake_bin / "gh", '#!/usr/bin/env bash\necho "T\\n\\nbody"\n')
     real = subprocess.run(
         ["bash", "-c", f"cd '{spoke_repo}' && pwd -P"], capture_output=True, text=True
     ).stdout.strip()
@@ -431,11 +429,9 @@ def test_broker_service_gate_voids_commit_escape_on_gate_parked_spoke(
     _tag_gate_at_head(spoke_repo, 5)
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
-    (fake_bin / "gh").write_text('#!/usr/bin/env bash\necho "T\\n\\nbody"\n')
-    (fake_bin / "gh").chmod(0o755)
+    write_stub(fake_bin / "gh", '#!/usr/bin/env bash\necho "T\\n\\nbody"\n')
     ready_stub = tmp_path / "spoke-ready.sh"
-    ready_stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{tmp_path}/ready.log"\n')
-    ready_stub.chmod(0o755)
+    write_stub(ready_stub, f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{tmp_path}/ready.log"\n')
     env = {
         "CLAUDE_PROJECTS_DIR": str(projects),
         "SPOKE_READY": str(ready_stub),
@@ -891,8 +887,7 @@ def test_snapshot_isolates_linked_worktree_refs_from_shared_gitdir(
 
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
-    (fake_bin / "gh").write_text('#!/usr/bin/env bash\necho "T\\n\\nbody"\n')
-    (fake_bin / "gh").chmod(0o755)
+    write_stub(fake_bin / "gh", '#!/usr/bin/env bash\necho "T\\n\\nbody"\n')
     result = _call(
         f"run_answerer 5 'q' '{wt}'",
         env={
@@ -991,8 +986,7 @@ def test_snapshot_falls_back_to_copy_when_private_gitdir_fails(
     wt = linked_spoke_repo
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
-    (fake_bin / "gh").write_text('#!/usr/bin/env bash\necho "T\\n\\nbody"\n')
-    (fake_bin / "gh").chmod(0o755)
+    write_stub(fake_bin / "gh", '#!/usr/bin/env bash\necho "T\\n\\nbody"\n')
     real = subprocess.run(
         ["bash", "-c", f"cd '{wt}' && pwd -P"], capture_output=True, text=True
     ).stdout.strip()
@@ -1017,8 +1011,7 @@ def test_snapshot_falls_back_to_copy_when_private_gitdir_fails(
 def test_reasoner_prompt_has_readonly_posture_and_evidence(tmp_path: Path) -> None:
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
-    (fake_bin / "gh").write_text('#!/usr/bin/env bash\necho "T\\n\\nbody"\n')
-    (fake_bin / "gh").chmod(0o755)
+    write_stub(fake_bin / "gh", '#!/usr/bin/env bash\necho "T\\n\\nbody"\n')
 
     result = _call(
         "build_answerer_prompt 5 'Which store?' '/some/worktree'",
@@ -1194,8 +1187,7 @@ def test_run_answerer_delegates_to_shared_timeout(spoke_repo: Path, tmp_path: Pa
     # seconds it was handed and runs the command, proving both the delegation and the budget.
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
-    (fake_bin / "gh").write_text('#!/usr/bin/env bash\necho "T\\n\\nbody"\n')
-    (fake_bin / "gh").chmod(0o755)
+    write_stub(fake_bin / "gh", '#!/usr/bin/env bash\necho "T\\n\\nbody"\n')
 
     result = _call(
         '_afk_with_timeout() { echo "BOUND=$1"; shift; "$@"; }; run_answerer 5 \'q\'',
@@ -1253,8 +1245,7 @@ def test_run_answerer_standalone_fallback_bounds_a_slow_answerer(
     # killed before it prints, and run_answerer returns nonzero (→ no decision → escalate).
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
-    (fake_bin / "gh").write_text('#!/usr/bin/env bash\necho "T\\n\\nbody"\n')
-    (fake_bin / "gh").chmod(0o755)
+    write_stub(fake_bin / "gh", '#!/usr/bin/env bash\necho "T\\n\\nbody"\n')
 
     result = _call(
         "run_answerer 5 'q'; echo RC=$?",
@@ -1393,8 +1384,7 @@ def test_broker_journal_decision_posts_issue_comment(tmp_path: Path) -> None:
     bindir.mkdir()
     gh_log = tmp_path / "gh.log"
     gh = bindir / "gh"
-    gh.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "' + str(gh_log) + '"\n')
-    gh.chmod(0o755)
+    write_stub(gh, '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "' + str(gh_log) + '"\n')
     env = {
         "AFK_STATE_DIR": str(statedir),
         "PATH": f"{bindir}:{os.environ['PATH']}",
@@ -1895,8 +1885,7 @@ def test_answerer_prompt_carries_the_ship_contract(tmp_path: Path) -> None:
     """
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
-    (fake_bin / "gh").write_text('#!/usr/bin/env bash\necho "T\\n\\nbody"\n')
-    (fake_bin / "gh").chmod(0o755)
+    write_stub(fake_bin / "gh", '#!/usr/bin/env bash\necho "T\\n\\nbody"\n')
 
     result = _call(
         "build_answerer_prompt 5 'Should I push my feature branch and emit the ready marker?'",
@@ -1914,8 +1903,7 @@ def test_answerer_prompt_carries_the_ship_contract(tmp_path: Path) -> None:
 def test_answerer_prompt_instructs_answer_only(tmp_path: Path) -> None:
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
-    (fake_bin / "gh").write_text('#!/usr/bin/env bash\necho "T\\n\\nbody"\n')
-    (fake_bin / "gh").chmod(0o755)
+    write_stub(fake_bin / "gh", '#!/usr/bin/env bash\necho "T\\n\\nbody"\n')
 
     out = _call(
         "build_answerer_prompt 5 'Which store?' '/some/worktree'",
@@ -2337,8 +2325,7 @@ def test_success_answer_routine_journals_file_only(
     statedir.mkdir()
     fake_bin = tmp_path / "bin"
     gh_log = tmp_path / "gh.log"
-    (fake_bin / "gh").write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{gh_log}"\n')
-    (fake_bin / "gh").chmod(0o755)
+    write_stub(fake_bin / "gh", f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{gh_log}"\n')
     env = {
         **waiting_spoke_env,
         "AFK_ANSWERER_CMD": "printf 'REVERSIBILITY: reversible\\nANSWER: use Redis'",
@@ -2531,13 +2518,11 @@ def _fastpath_env(
 
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
-    (fake_bin / "gh").write_text("#!/usr/bin/env bash\ncat <<'GHBODY'\n" + body + "\nGHBODY\n")
-    (fake_bin / "gh").chmod(0o755)
+    write_stub(fake_bin / "gh", "#!/usr/bin/env bash\ncat <<'GHBODY'\n" + body + "\nGHBODY\n")
 
     ready_log = tmp_path / "ready.log"
     ready_stub = tmp_path / "spoke-ready.sh"
-    ready_stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
-    ready_stub.chmod(0o755)
+    write_stub(ready_stub, f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
 
     env = {
         "SPOKE_READY": str(ready_stub),

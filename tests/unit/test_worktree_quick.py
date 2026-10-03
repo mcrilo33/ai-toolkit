@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 from _orca_stub import install_forbidden_stubs, install_orca_stub, orca_calls, stub_env
+from _stubs import write_stub
 
 WORKTREE_QUICK = Path(__file__).resolve().parents[2] / "scripts" / "worktree-quick.sh"
 
@@ -73,13 +74,13 @@ def _run_quick(
     if stub_curl:
         curl_log = tmp_path / "curl-calls.log"
         curl = bindir / "curl"
-        curl.write_text(
+        write_stub(
+            curl,
             "#!/bin/sh\n"
             f'printf "ARGV %s\\n" "$*" >> "{curl_log}"\n'
             f'cat >> "{curl_log}"\nprintf "\\n" >> "{curl_log}"\n'
-            "exit 0\n"
+            "exit 0\n",
         )
-        curl.chmod(0o755)
     env = {**_GIT_ENV, **install_orca_stub(bindir, version=version, scenario=scenario)}
     for var in (
         "TMUX",

@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from _orca_stub import install_forbidden_stubs, orca_calls, orca_link, orca_scenario
+from _stubs import write_stub
 
 WORKTREE_DONE = Path(__file__).resolve().parents[2] / "scripts" / "worktree-done.sh"
 
@@ -146,12 +147,12 @@ def test_remote_branch_delete_carries_keepalive(hub: Path, tmp_path: Path) -> No
     bindir.mkdir(exist_ok=True)
     log = tmp_path / "push-invocations.log"
     shim = bindir / "git"
-    shim.write_text(
+    write_stub(
+        shim,
         "#!/bin/sh\n"
         f'if [ "$1" = push ]; then echo "GIT_SSH_COMMAND=[$GIT_SSH_COMMAND] $*" >> "{log}"; fi\n'
-        f'exec "{real_git}" "$@"\n'
+        f'exec "{real_git}" "$@"\n',
     )
-    shim.chmod(0o755)
     _make_spoke(hub, tmp_path, "feature/8-keepalive", push=True, merge=True)
 
     proc = _run_done(hub, tmp_path, "8")
@@ -174,12 +175,12 @@ def _fetch_fail_git_shim(tmp_path: Path) -> None:
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
     shim = bindir / "git"
-    shim.write_text(
+    write_stub(
+        shim,
         "#!/bin/sh\n"
         'if [ "$1" = fetch ]; then echo "fatal: unable to access origin (stubbed)" >&2; exit 128; fi\n'
-        f'exec "{real_git}" "$@"\n'
+        f'exec "{real_git}" "$@"\n',
     )
-    shim.chmod(0o755)
 
 
 def test_remote_delete_skipped_when_fetch_fails(hub: Path, tmp_path: Path) -> None:

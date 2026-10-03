@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from _orca_stub import install_forbidden_stubs, install_orca_stub, orca_calls, stub_env
+from _stubs import write_stub
 
 WORKTREE_NEW = Path(__file__).resolve().parents[2] / "scripts" / "worktree-new.sh"
 
@@ -104,16 +105,16 @@ def _run_new(
     # gh answers the title/body fetches ($GH_ISSUE_TITLE / $GH_ISSUE_BODY) and logs every call
     # to $GH_LOG; $GH_MIRROR_RC makes the lifecycle-mirror writes fail (an offline gh).
     gh = bindir / "gh"
-    gh.write_text(
+    write_stub(
+        gh,
         "#!/bin/sh\n"
         '{ printf "%s" "$*" | tr "\\n" " "; printf "\\n"; } >> "$GH_LOG"\n'
         'case "$*" in\n'
         '  *"--json title"*) printf "%s\\n" "${GH_ISSUE_TITLE:-Some Issue Title}" ;;\n'
         '  *"--json body"*)  printf "%s\\n" "$GH_ISSUE_BODY" ;;\n'
         '  "issue edit"*|"issue comment"*|"label create"*) exit "${GH_MIRROR_RC:-0}" ;;\n'
-        "esac\n"
+        "esac\n",
     )
-    gh.chmod(0o755)
     home = tmp_path / "home"
     home.mkdir(parents=True, exist_ok=True)
     env = {k: v for k, v in _GIT_ENV.items() if k not in _HOST_VARS}

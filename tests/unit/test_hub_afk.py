@@ -30,8 +30,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from _gate_broker_support import _write_warmed_stub
 from _orca_stub import install_forbidden_stubs, install_orca_stub, orca_calls, orca_park
+from _stubs import write_stub
 from bash_session import BashSession, fresh_call
 
 # hub-afk.sh targets the macOS control plane: it reads transcript mtimes with BSD
@@ -483,8 +483,7 @@ def _blocked_recording_ready(tmp_path: Path) -> tuple[Path, Path]:
     """A spoke-ready.sh stub that records its args — so escalation (--blocked) is observable."""
     log = tmp_path / "ready.log"
     stub = tmp_path / "spoke-ready.sh"
-    stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{log}"\nexit 0\n')
-    stub.chmod(0o755)
+    write_stub(stub, f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{log}"\nexit 0\n')
     return stub, log
 
 
@@ -1223,14 +1222,12 @@ def stub_env(tmp_path: Path, spoke_repo: Path, orca_bin: Path) -> dict[str, str]
     # Recording stub for spoke-ready.sh: append its args to a log.
     ready_log = tmp_path / "ready.log"
     ready_stub = tmp_path / "spoke-ready.sh"
-    ready_stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
-    ready_stub.chmod(0o755)
+    write_stub(ready_stub, f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
 
     # Fake gh so build_answerer_prompt is hermetic (no network).
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
-    (fake_bin / "gh").write_text('#!/usr/bin/env bash\necho "Title\\n\\nbody"\n')
-    (fake_bin / "gh").chmod(0o755)
+    write_stub(fake_bin / "gh", '#!/usr/bin/env bash\necho "Title\\n\\nbody"\n')
 
     return {
         "CLAUDE_PROJECTS_DIR": str(projects),
@@ -1485,8 +1482,7 @@ def _gh_stub(tmp_path: Path, body: str) -> Path:
     """
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir(exist_ok=True)
-    (fake_bin / "gh").write_text(f'#!/usr/bin/env bash\nprintf "%b\\n" "{body}"\n')
-    (fake_bin / "gh").chmod(0o755)
+    write_stub(fake_bin / "gh", f'#!/usr/bin/env bash\nprintf "%b\\n" "{body}"\n')
     return fake_bin
 
 
@@ -1524,19 +1520,18 @@ def test_dispatch_batch_holds_back_inflight_scope_overlap(tmp_path: Path) -> Non
     )
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
-    (fake_bin / "gh").write_text(
+    write_stub(
+        fake_bin / "gh",
         "#!/usr/bin/env bash\n"
         'case "$1 $2" in\n'
         '  "issue view") printf "body\\nScope: a.py\\n" ;;\n'
         '  "repo view") echo "octo ai-toolkit" ;;\n'
         f'  "api graphql") cat "{backlog}" ;;\n'
-        "esac\n"
+        "esac\n",
     )
-    (fake_bin / "gh").chmod(0o755)
     dispatched = tmp_path / "dispatched.log"
     wt_new = tmp_path / "wtnew.sh"
-    wt_new.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$1" >> "{dispatched}"\n')
-    wt_new.chmod(0o755)
+    write_stub(wt_new, f'#!/usr/bin/env bash\nprintf "%s\\n" "$1" >> "{dispatched}"\n')
 
     batch_plan = REPO_ROOT / "shared" / "skills" / "hub" / "scripts" / "batch-plan.sh"
     expr = 'inflight_issues() { printf "72\\n"; }; inflight_worktrees() { :; }; dispatch_batch'
@@ -1565,19 +1560,18 @@ def test_dispatch_batch_stamps_mode_afk(tmp_path: Path) -> None:
     )
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
-    (fake_bin / "gh").write_text(
+    write_stub(
+        fake_bin / "gh",
         "#!/usr/bin/env bash\n"
         'case "$1 $2" in\n'
         '  "issue view") printf "body\\nScope: d.py\\n" ;;\n'
         '  "repo view") echo "octo ai-toolkit" ;;\n'
         f'  "api graphql") cat "{backlog}" ;;\n'
-        "esac\n"
+        "esac\n",
     )
-    (fake_bin / "gh").chmod(0o755)
     dispatched = tmp_path / "dispatched.log"
     wt_new = tmp_path / "wtnew.sh"
-    wt_new.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{dispatched}"\n')
-    wt_new.chmod(0o755)
+    write_stub(wt_new, f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{dispatched}"\n')
 
     batch_plan = REPO_ROOT / "shared" / "skills" / "hub" / "scripts" / "batch-plan.sh"
     expr = "inflight_issues() { :; }; inflight_worktrees() { :; }; dispatch_batch"
@@ -1605,8 +1599,7 @@ def _land_recorder(tmp_path: Path) -> tuple[Path, Path]:
     """A land-script stub that records the issue it was asked to land."""
     land_log = tmp_path / "land.log"
     stub = tmp_path / "wtland.sh"
-    stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$1" >> "{land_log}"\n')
-    stub.chmod(0o755)
+    write_stub(stub, f'#!/usr/bin/env bash\nprintf "%s\\n" "$1" >> "{land_log}"\n')
     return stub, land_log
 
 
@@ -1644,8 +1637,7 @@ def _escalation_recorder(tmp_path: Path) -> tuple[Path, Path]:
     """A spoke-ready.sh stub recording its args, to assert a blocked/<issue> escalation."""
     ready_log = tmp_path / "ready.log"
     stub = tmp_path / "spoke-ready.sh"
-    stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
-    stub.chmod(0o755)
+    write_stub(stub, f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
     return stub, ready_log
 
 
@@ -1737,8 +1729,7 @@ def test_auto_land_delegates_to_the_lock_holding_land_script(
     _seed_clean_review(spoke_repo)
     land_log = tmp_path / "land-argv.log"
     stub = tmp_path / "wtland.sh"
-    stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{land_log}"\n')
-    stub.chmod(0o755)
+    write_stub(stub, f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{land_log}"\n')
     statedir = tmp_path / "statedir"
     expr = f'inflight_worktrees() {{ printf "{spoke_repo}\\t5\\n"; }}; auto_land'
 
@@ -1969,8 +1960,9 @@ def _land_stub(tmp_path: Path, exit_code: int) -> tuple[Path, Path]:
     """A worktree-land stub that logs the issue it was asked to land, then exits `exit_code`."""
     land_log = tmp_path / "land-calls.log"
     stub = tmp_path / "wtland.sh"
-    stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$1" >> "{land_log}"\nexit {exit_code}\n')
-    stub.chmod(0o755)
+    write_stub(
+        stub, f'#!/usr/bin/env bash\nprintf "%s\\n" "$1" >> "{land_log}"\nexit {exit_code}\n'
+    )
     return stub, land_log
 
 
@@ -2192,14 +2184,14 @@ def test_auto_land_precondition_reattempts_and_lands_after_push(
     # A stub that exits 5 on the first call (unpushed) and 0 on the second (the push arrived).
     stub = tmp_path / "wtland.sh"
     counter = tmp_path / "n"
-    stub.write_text(
+    write_stub(
+        stub,
         "#!/usr/bin/env bash\n"
         f'printf "%s\\n" "$1" >> "{land_log}"\n'
         f'n=$(cat "{counter}" 2>/dev/null || echo 0); n=$((n+1)); printf "%s" "$n" > "{counter}"\n'
         f'[ "$n" -ge 2 ] && exit 0\n'
-        f"exit {_WT_LAND_PRECONDITION_EXIT}\n"
+        f"exit {_WT_LAND_PRECONDITION_EXIT}\n",
     )
-    stub.chmod(0o755)
     statedir = tmp_path / "statedir"
     statedir.mkdir()
     expr = f'inflight_worktrees() {{ printf "{spoke_repo}\\t5\\n"; }}; auto_land'
@@ -2253,14 +2245,14 @@ def _guarded_land_stub(tmp_path: Path, land_log: Path) -> Path:
     landed issue on a clean hub — so a lane that does NOT clean the hub first can never land.
     """
     stub = tmp_path / "wtland.sh"
-    stub.write_text(
+    write_stub(
+        stub,
         "#!/usr/bin/env bash\n"
         'if [ -n "$(git -C "$MAIN_ROOT" status --porcelain -uno 2>/dev/null)" ]; then\n'
         '  echo "hub checkout is dirty" >&2; exit 1\n'
         "fi\n"
-        f'printf "%s\\n" "$1" >> "{land_log}"\n'
+        f'printf "%s\\n" "$1" >> "{land_log}"\n',
     )
-    stub.chmod(0o755)
     return stub
 
 
@@ -2342,8 +2334,7 @@ def test_auto_land_unstashable_dirty_hub_escalates(spoke_repo: Path, tmp_path: P
     _seed_clean_review(spoke_repo)
     land_log = tmp_path / "land.log"
     stub = tmp_path / "wtland.sh"
-    stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$1" >> "{land_log}"\n')
-    stub.chmod(0o755)
+    write_stub(stub, f'#!/usr/bin/env bash\nprintf "%s\\n" "$1" >> "{land_log}"\n')
     statedir = tmp_path / "statedir"
     statedir.mkdir()
     expr = (
@@ -2505,8 +2496,7 @@ def test_auto_land_failure_does_not_increment_tally(spoke_repo: Path, tmp_path: 
     # Clean review so the LAND (exit 1) is what escalates, not the default-on gate.
     _seed_clean_review(spoke_repo)
     wt_land = tmp_path / "wtland.sh"
-    wt_land.write_text("#!/usr/bin/env bash\nexit 1\n")
-    wt_land.chmod(0o755)
+    write_stub(wt_land, "#!/usr/bin/env bash\nexit 1\n")
     ready_stub, _ready_log = _escalation_recorder(tmp_path)
     countfile = tmp_path / "landed-count"
     statedir = tmp_path / "statedir"
@@ -2781,8 +2771,7 @@ def test_auto_land_keeps_heartbeat_fresh_during_slow_land(spoke_repo: Path, tmp_
     _seed_clean_review(spoke_repo)
     land_log = tmp_path / "land.log"
     wt_land = tmp_path / "wtland.sh"
-    wt_land.write_text(f'#!/usr/bin/env bash\nsleep 3\nprintf "%s\\n" "$1" >> "{land_log}"\n')
-    wt_land.chmod(0o755)
+    write_stub(wt_land, f'#!/usr/bin/env bash\nsleep 3\nprintf "%s\\n" "$1" >> "{land_log}"\n')
     hb = tmp_path / "heartbeat"
     hb.write_text("999 1000\n")
     statedir = tmp_path / "statedir"
@@ -2814,12 +2803,10 @@ def test_auto_land_failing_land_still_warns_through_wrapper(
     subprocess.run(["git", "tag", "ready/5"], cwd=spoke_repo, check=True, capture_output=True)
     _seed_clean_review(spoke_repo)
     wt_land = tmp_path / "wtland.sh"
-    wt_land.write_text("#!/usr/bin/env bash\nexit 1\n")
-    wt_land.chmod(0o755)
+    write_stub(wt_land, "#!/usr/bin/env bash\nexit 1\n")
     ready_log = tmp_path / "ready.log"
     ready_stub = tmp_path / "spoke-ready.sh"
-    ready_stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
-    ready_stub.chmod(0o755)
+    write_stub(ready_stub, f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
     statedir = tmp_path / "statedir"
 
     expr = f'inflight_worktrees() {{ printf "{spoke_repo}\\t5\\n"; }}; auto_land'
@@ -2916,8 +2903,7 @@ def _land_argv_recorder(tmp_path: Path) -> tuple[Path, Path]:
     """A land-script stub recording its FULL argv (not just $1), to assert threaded flags."""
     land_log = tmp_path / "land.log"
     stub = tmp_path / "wtland.sh"
-    stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{land_log}"\n')
-    stub.chmod(0o755)
+    write_stub(stub, f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{land_log}"\n')
     return stub, land_log
 
 
@@ -2991,8 +2977,7 @@ def test_auto_land_ready_blocked_rewarns_on_repeat_failure(
     subprocess.run(["git", "tag", "blocked/5"], cwd=spoke_repo, check=True, capture_output=True)
     _seed_clean_review(spoke_repo)  # gate on by default: the failing land is what re-escalates
     wt_land = tmp_path / "wtland.sh"
-    wt_land.write_text("#!/usr/bin/env bash\nexit 1\n")  # land still fails
-    wt_land.chmod(0o755)
+    write_stub(wt_land, "#!/usr/bin/env bash\nexit 1\n")  # land still fails
     ready_stub, ready_log = _escalation_recorder(tmp_path)
     statedir = tmp_path / "statedir"
     expr = f'inflight_worktrees() {{ printf "{spoke_repo}\\t5\\n"; }}; auto_land'
@@ -3025,8 +3010,7 @@ def test_auto_land_does_not_block_when_land_reports_cleanup_incomplete(
     subprocess.run(["git", "tag", "ready/5"], cwd=spoke_repo, check=True, capture_output=True)
     _seed_clean_review(spoke_repo)  # gate on by default: reach the land so exit 3 is exercised
     wt_land = tmp_path / "wtland.sh"
-    wt_land.write_text("#!/usr/bin/env bash\nexit 3\n")  # sentinel: main advanced, cleanup failed
-    wt_land.chmod(0o755)
+    write_stub(wt_land, "#!/usr/bin/env bash\nexit 3\n")  # sentinel: main advanced, cleanup failed
     ready_stub, ready_log = _escalation_recorder(tmp_path)
     statedir = tmp_path / "statedir"
     landed = tmp_path / "landed"
@@ -3058,8 +3042,7 @@ def test_auto_land_warns_on_a_pre_merge_failure(spoke_repo: Path, tmp_path: Path
     subprocess.run(["git", "tag", "ready/5"], cwd=spoke_repo, check=True, capture_output=True)
     _seed_clean_review(spoke_repo)  # gate on by default: the exit-1 land is what escalates
     wt_land = tmp_path / "wtland.sh"
-    wt_land.write_text("#!/usr/bin/env bash\nexit 1\n")
-    wt_land.chmod(0o755)
+    write_stub(wt_land, "#!/usr/bin/env bash\nexit 1\n")
     ready_stub, ready_log = _escalation_recorder(tmp_path)
     statedir = tmp_path / "statedir"
     expr = f'inflight_worktrees() {{ printf "{spoke_repo}\\t5\\n"; }}; auto_land'
@@ -3822,7 +3805,7 @@ def _run_preflight(
     )
     expr = f'{otel_line}; {auth_line}; {prelude}; afk_telemetry_preflight /repo; echo "RC=$?"{tail}'
     # Fast re-probe knobs so a "won't bind" launch gives up instantly instead of the
-    # production 10×1s wait.
+    # production 10x1s wait.
     return _call(
         expr,
         env={
@@ -4232,7 +4215,7 @@ def _reaper_env(
 
     ready_log = tmp_path / "ready.log"
     ready_stub = tmp_path / "spoke-ready.sh"
-    _write_warmed_stub(ready_stub, f'printf "%s\\n" "$*" >> "{ready_log}"\n')
+    write_stub(ready_stub, f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
 
     statedir = tmp_path / "statedir"
     statedir.mkdir()
@@ -4327,8 +4310,7 @@ def _failing_ready_stub(tmp_path: Path) -> tuple[Path, Path]:
     """A spoke-ready.sh stub that records each call and exits NONZERO (push refused)."""
     log = tmp_path / "ready.log"
     stub = tmp_path / "spoke-ready.sh"
-    stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{log}"\nexit 1\n')
-    stub.chmod(0o755)
+    write_stub(stub, f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{log}"\nexit 1\n')
     return stub, log
 
 
@@ -4371,8 +4353,7 @@ def test_escalate_no_local_record_when_push_succeeds(spoke_repo: Path, tmp_path:
     # A succeeding spoke-ready stub (exit 0) ⇒ the tag is the durable record; no local file.
     log = tmp_path / "ready.log"
     stub = tmp_path / "spoke-ready.sh"
-    stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{log}"\n')  # exit 0
-    stub.chmod(0o755)
+    write_stub(stub, f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{log}"\n')  # exit 0
     statedir = tmp_path / "statedir"
     env = {"SPOKE_READY": str(stub), "AFK_STATE_DIR": str(statedir), "AFK_ESCALATE_SLEEP": "0"}
 
@@ -4577,8 +4558,7 @@ def _recover_env(
 
     ready_log = tmp_path / "ready.log"
     ready_stub = tmp_path / "spoke-ready.sh"
-    ready_stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
-    ready_stub.chmod(0o755)
+    write_stub(ready_stub, f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
 
     statedir = tmp_path / "statedir"
     statedir.mkdir()
@@ -4982,8 +4962,7 @@ def test_recover_dead_panes_redispatches_clean_dead_pane(tmp_path: Path, orca_bi
     done_at = tmp_path / "done-at"
     wt_done = tmp_path / "worktree-done.sh"
     calls_log = orca_bin / ".orca-stub" / "calls.jsonl"
-    wt_done.write_text(f'#!/usr/bin/env bash\nwc -l < "{calls_log}" > "{done_at}"\n')
-    wt_done.chmod(0o755)
+    write_stub(wt_done, f'#!/usr/bin/env bash\nwc -l < "{calls_log}" > "{done_at}"\n')
     env["WT_DONE"] = str(wt_done)
 
     result = _call(expr, env=env)
@@ -5615,18 +5594,15 @@ def test_drain_survives_source_rewrite_mid_run(spoke_repo: Path, tmp_path: Path)
     orig_dir = tmp_path / "orig"
     orig_dir.mkdir()
     script = orig_dir / "hub-afk.sh"
-    script.write_text(HUB_AFK.read_text())
-    script.chmod(0o755)
+    write_stub(script, HUB_AFK.read_text())
     # A real checkout carries the hub-afk-<lane>.sh modules next to the entry (the #307 split),
     # and the self-copy globs them along; stage them so the drain resolves them from orig_dir
     # (the rewrite below only garbles hub-afk.sh, leaving the already-sourced modules intact).
     for _mod in HUB_AFK.parent.glob("hub-afk-*.sh"):
         dest = orig_dir / _mod.name
-        dest.write_text(_mod.read_text())
-        dest.chmod(0o755)
+        write_stub(dest, _mod.read_text())
     bp = tmp_path / "batch-plan.sh"
-    bp.write_text("#!/usr/bin/env bash\nsleep 3\n")
-    bp.chmod(0o755)
+    write_stub(bp, "#!/usr/bin/env bash\nsleep 3\n")
     state = tmp_path / "state"
     env = {
         **os.environ,
@@ -5802,11 +5778,11 @@ def test_with_timeout_uses_timeout_binary_when_present(tmp_path: Path) -> None:
     # the seconds arg and runs the rest.
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
-    (fake_bin / "timeout").write_text(
+    write_stub(
+        fake_bin / "timeout",
         '#!/usr/bin/env bash\n[ "$1" = "-k" ] && shift 2\n'
-        'printf "TIMEOUT_CALLED %s\\n" "$1"; shift; "$@"\n'
+        'printf "TIMEOUT_CALLED %s\\n" "$1"; shift; "$@"\n',
     )
-    (fake_bin / "timeout").chmod(0o755)
 
     result = _call(
         "_afk_with_timeout 7 printf 'HI\\n'", env={"PATH": f"{fake_bin}:{os.environ['PATH']}"}
@@ -5837,8 +5813,7 @@ def _planner_stub(tmp_path: Path, *, exit_code: int, out: str = "") -> Path:
     bp = tmp_path / "batch-plan.sh"
     # %b so a "\n" in <out> expands to a real newline (the planner prints newline-joined
     # issue numbers), while an empty <out> prints nothing (the drained state).
-    bp.write_text(f'#!/usr/bin/env bash\nprintf "%b" {json.dumps(out)}\nexit {exit_code}\n')
-    bp.chmod(0o755)
+    write_stub(bp, f'#!/usr/bin/env bash\nprintf "%b" {json.dumps(out)}\nexit {exit_code}\n')
     return bp
 
 
@@ -5848,8 +5823,7 @@ def test_dispatch_batch_skips_when_planner_times_out(tmp_path: Path) -> None:
     bp = _planner_stub(tmp_path, exit_code=124)
     dispatched = tmp_path / "dispatched.log"
     wt_new = tmp_path / "wtnew.sh"
-    wt_new.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$1" >> "{dispatched}"\n')
-    wt_new.chmod(0o755)
+    write_stub(wt_new, f'#!/usr/bin/env bash\nprintf "%s\\n" "$1" >> "{dispatched}"\n')
     expr = "inflight_issues() { :; }; inflight_worktrees() { :; }; dispatch_batch"
 
     result = _call(
@@ -5867,8 +5841,7 @@ def test_inflight_scope_args_marks_scope_exclusive_when_gh_fails(tmp_path: Path)
     # never a silent empty scope that would let an overlapping ready issue co-dispatch.
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
-    (fake_bin / "gh").write_text("#!/usr/bin/env bash\nexit 1\n")  # gh always fails
-    (fake_bin / "gh").chmod(0o755)
+    write_stub(fake_bin / "gh", "#!/usr/bin/env bash\nexit 1\n")  # gh always fails
     expr = 'inflight_issues() { printf "72\\n"; }; _inflight_scope_args'
 
     result = _call(expr, env={"PATH": f"{fake_bin}:{os.environ['PATH']}"})
@@ -6117,8 +6090,7 @@ def test_kill_wedged_supervisor_kills_the_whole_hung_tree(tmp_path: Path) -> Non
     hb = tmp_path / "heartbeat"
     childf = tmp_path / "childpid"
     wedged = tmp_path / "wedged.sh"
-    wedged.write_text(f'#!/usr/bin/env bash\nsleep 300 & echo $! > "{childf}"\nsleep 300\n')
-    wedged.chmod(0o755)
+    write_stub(wedged, f'#!/usr/bin/env bash\nsleep 300 & echo $! > "{childf}"\nsleep 300\n')
     expr = (
         f"bash -c 'exec -a hub-afk-wedged bash \"{wedged}\"' & wedged=$!; "
         f'for _ in $(seq 1 50); do [ -s "{childf}" ] && break; sleep 0.1; done; '
@@ -6144,10 +6116,10 @@ def test_kill_wedged_supervisor_sigkills_a_term_ignoring_child(tmp_path: Path) -
     wedged = tmp_path / "wedged.sh"
     # The child traps (ignores) TERM and only dies on KILL; the parent (default disposition)
     # dies on TERM, so after the grace the child survives only via the pid snapshot.
-    wedged.write_text(
-        f'#!/usr/bin/env bash\nbash -c \'trap "" TERM; echo $$ > "{childf}"; sleep 300\' &\nsleep 300\n'
+    write_stub(
+        wedged,
+        f'#!/usr/bin/env bash\nbash -c \'trap "" TERM; echo $$ > "{childf}"; sleep 300\' &\nsleep 300\n',
     )
-    wedged.chmod(0o755)
     expr = (
         f"bash -c 'exec -a hub-afk-wedged bash \"{wedged}\"' & wedged=$!; "
         f'for _ in $(seq 1 50); do [ -s "{childf}" ] && break; sleep 0.1; done; '
@@ -6253,8 +6225,7 @@ def _clean_hub(tmp_path: Path, *, branch: str = "main") -> Path:
 def _gh_auth_stub(tmp_path: Path, *, exit_code: int) -> Path:
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir(exist_ok=True)
-    (fake_bin / "gh").write_text(f"#!/usr/bin/env bash\nexit {exit_code}\n")
-    (fake_bin / "gh").chmod(0o755)
+    write_stub(fake_bin / "gh", f"#!/usr/bin/env bash\nexit {exit_code}\n")
     return fake_bin
 
 
@@ -6600,15 +6571,15 @@ def _gh_api_stub(tmp_path: Path, *, auth_exit: int, api_exit: int) -> Path:
     """A `gh` whose `auth status` and `api` outcomes are set independently."""
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir(exist_ok=True)
-    (fake_bin / "gh").write_text(
+    write_stub(
+        fake_bin / "gh",
         "#!/usr/bin/env bash\n"
         'case "${1:-}" in\n'
         f"  auth) exit {auth_exit} ;;\n"
         f"  api) exit {api_exit} ;;\n"
         "  *) exit 0 ;;\n"
-        "esac\n"
+        "esac\n",
     )
-    (fake_bin / "gh").chmod(0o755)
     return fake_bin
 
 
@@ -6659,8 +6630,7 @@ def _venv_pytest(tmp_path: Path, *, help_text: str, exit_code: int = 0) -> Path:
     repo = tmp_path / "repo"
     (repo / ".venv" / "bin").mkdir(parents=True, exist_ok=True)
     runner = repo / ".venv" / "bin" / "pytest"
-    runner.write_text(f"#!/usr/bin/env bash\ncat <<'HELP'\n{help_text}\nHELP\nexit {exit_code}\n")
-    runner.chmod(0o755)
+    write_stub(runner, f"#!/usr/bin/env bash\ncat <<'HELP'\n{help_text}\nHELP\nexit {exit_code}\n")
     return repo
 
 
@@ -6976,10 +6946,9 @@ def _ceiling_env(tmp_path: Path, *, wt_new_exit: int) -> tuple[str, dict[str, st
     bp = _planner_stub(tmp_path, exit_code=0, out="5\n")
     attempts = tmp_path / "attempts.log"
     wt_new = tmp_path / "wtnew.sh"
-    wt_new.write_text(
-        f'#!/usr/bin/env bash\nprintf "%s\\n" "$1" >> "{attempts}"\nexit {wt_new_exit}\n'
+    write_stub(
+        wt_new, f'#!/usr/bin/env bash\nprintf "%s\\n" "$1" >> "{attempts}"\nexit {wt_new_exit}\n'
     )
-    wt_new.chmod(0o755)
     statedir = tmp_path / "statedir"
     statedir.mkdir()
     expr = "inflight_issues() { :; }; inflight_worktrees() { :; }; "
@@ -7018,8 +6987,7 @@ def test_dispatch_failure_count_resets_on_success(tmp_path: Path) -> None:
     # A wt_new that fails while a flag file is absent, then succeeds once it appears.
     flag = tmp_path / "succeed"
     wt_new = tmp_path / "wtnew.sh"
-    wt_new.write_text(f'#!/usr/bin/env bash\n[ -e "{flag}" ] && exit 0\nexit 1\n')
-    wt_new.chmod(0o755)
+    write_stub(wt_new, f'#!/usr/bin/env bash\n[ -e "{flag}" ] && exit 0\nexit 1\n')
     env = {
         "BATCH_PLAN": str(bp),
         "WT_NEW": str(wt_new),
@@ -7120,8 +7088,7 @@ def test_afk_network_is_down_default_probe_is_head_without_fail(tmp_path: Path) 
     bin_dir.mkdir()
     arglog = tmp_path / "curl-args.txt"
     fake_curl = bin_dir / "fakecurl"
-    fake_curl.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" > "{arglog}"\nexit 0\n')
-    fake_curl.chmod(0o755)
+    write_stub(fake_curl, f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" > "{arglog}"\nexit 0\n')
 
     _call("_afk_network_is_down", env={"AFK_NET_PROBE_CMD": "", "AFK_CURL_BIN": str(fake_curl)})
 
@@ -7466,7 +7433,8 @@ def _status_label_env(
     bindir.mkdir()
     edit_log = tmp_path / "edits.log"
     gh = bindir / "gh"
-    gh.write_text(
+    write_stub(
+        gh,
         "#!/usr/bin/env bash\n"
         'sub="${1:-}"; shift 2>/dev/null || true\n'
         'case "$sub" in\n'
@@ -7479,12 +7447,10 @@ def _status_label_env(
         "      *) exit 0 ;;\n"
         "    esac ;;\n"
         "  *) exit 0 ;;\n"
-        "esac\n"
+        "esac\n",
     )
-    gh.chmod(0o755)
     bp = tmp_path / "batch-plan-stub.sh"
-    bp.write_text('#!/usr/bin/env bash\nprintf "%s" "$AFK_TEST_DESIRED"\n')
-    bp.chmod(0o755)
+    write_stub(bp, '#!/usr/bin/env bash\nprintf "%s" "$AFK_TEST_DESIRED"\n')
     env = {
         "PATH": f"{bindir}:{os.environ['PATH']}",
         "BATCH_PLAN": str(bp),
@@ -7588,14 +7554,12 @@ def _blocked_label_env(tmp_path: Path) -> tuple[dict[str, str], Path, Path]:
     Returns (env, ready_log, gh_log)."""
     ready_log = tmp_path / "ready.log"
     ready = tmp_path / "spoke-ready.sh"
-    ready.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
-    ready.chmod(0o755)
+    write_stub(ready, f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
     bindir = tmp_path / "ghbin"
     bindir.mkdir()
     gh_log = tmp_path / "gh-calls.log"
     gh = bindir / "gh"
-    gh.write_text('#!/bin/sh\n{ printf "%s" "$*" | tr "\\n" " "; printf "\\n"; } >> "$GH_LOG"\n')
-    gh.chmod(0o755)
+    write_stub(gh, '#!/bin/sh\n{ printf "%s" "$*" | tr "\\n" " "; printf "\\n"; } >> "$GH_LOG"\n')
     env = {
         "SPOKE_READY": str(ready),
         "PATH": f"{bindir}:{os.environ['PATH']}",
@@ -7634,10 +7598,10 @@ def test_afk_escalate_label_flip_is_best_effort(spoke_repo: Path, tmp_path: Path
     # A failing gh (offline) must never fail the escalation.
     env, _ready_log, _gh_log = _blocked_label_env(tmp_path)
     failing = tmp_path / "ghbin" / "gh"
-    failing.write_text(
-        '#!/bin/sh\n{ printf "%s" "$*" | tr "\\n" " "; printf "\\n"; } >> "$GH_LOG"\nexit 1\n'
+    write_stub(
+        failing,
+        '#!/bin/sh\n{ printf "%s" "$*" | tr "\\n" " "; printf "\\n"; } >> "$GH_LOG"\nexit 1\n',
     )
-    failing.chmod(0o755)
 
     result = _call(f"_afk_escalate_blocked '{spoke_repo}' 103 'stuck'", env=env)
 
@@ -7688,8 +7652,7 @@ def _ingest_stub_env(tmp_path: Path) -> tuple[dict[str, str], Path]:
     """A logging telemetry-ingest stub wired via AFK_INGEST_BIN. Returns (env, ingest_log)."""
     ingest_log = tmp_path / "ingest.log"
     ingest = tmp_path / "ingest.sh"
-    ingest.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ingest_log}"\n')
-    ingest.chmod(0o755)
+    write_stub(ingest, f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ingest_log}"\n')
     return {"AFK_INGEST_BIN": str(ingest), "AFK_INGEST_TIMEOUT": "5"}, ingest_log
 
 
@@ -7923,8 +7886,7 @@ def test_reap_pass_pushed_but_unmarked_warns_not_reaps(tmp_path: Path, orca_bin:
     expr, env, ready_log, statedir = _reaper_env(spoke, tmp_path, orca_bin, idle=True)
     push_log = tmp_path / "push.log"
     push_stub = tmp_path / "spoke-push.sh"
-    push_stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{push_log}"\n')
-    push_stub.chmod(0o755)
+    write_stub(push_stub, f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{push_log}"\n')
     env["SPOKE_PUSH"] = str(push_stub)
     # Force the pushed-but-unmarked signal deterministically (a real upstream is elaborate).
     expr = "_afk_pushed_but_unmarked() { return 0; }; " + expr
@@ -8225,8 +8187,7 @@ def test_auto_land_failure_warns_retries_not_blocks(spoke_repo: Path, tmp_path: 
     subprocess.run(["git", "tag", "ready/5"], cwd=spoke_repo, check=True, capture_output=True)
     _write_review(spoke_repo, "ok", "APPROVE", "2026-07-05T01:00:00Z")
     wt_land = tmp_path / "worktree-land.sh"
-    wt_land.write_text("#!/usr/bin/env bash\nexit 1\n")  # land always fails
-    wt_land.chmod(0o755)
+    write_stub(wt_land, "#!/usr/bin/env bash\nexit 1\n")  # land always fails
     ready_stub, ready_log = _escalation_recorder(tmp_path)
     statedir = tmp_path / "statedir"
     expr = f'inflight_worktrees() {{ printf "{spoke_repo}\\t5\\n"; }}; auto_land'
@@ -8259,8 +8220,9 @@ def test_auto_land_failure_is_backoff_paced_not_every_tick(
     _write_review(spoke_repo, "ok", "APPROVE", "2026-07-05T01:00:00Z")
     lands = tmp_path / "lands.count"
     wt_land = tmp_path / "worktree-land.sh"
-    wt_land.write_text(f'#!/usr/bin/env bash\nprintf x >> "{lands}"\nexit 1\n')  # land always fails
-    wt_land.chmod(0o755)
+    write_stub(
+        wt_land, f'#!/usr/bin/env bash\nprintf x >> "{lands}"\nexit 1\n'
+    )  # land always fails
     ready_stub, ready_log = _escalation_recorder(tmp_path)
     statedir = tmp_path / "statedir"
     expr = f'inflight_worktrees() {{ printf "{spoke_repo}\\t5\\n"; }}; auto_land'
@@ -9648,8 +9610,7 @@ def _grouped_planner(tmp_path: Path, *, batch: str = "", routes: str = "") -> Pa
     bp = tmp_path / "batch-plan.sh"
     out = batch + "\n" if batch else ""
     out += "".join(f"route:{r.replace(',', ' ')}\n" for r in routes.split() if r)
-    bp.write_text(f'#!/usr/bin/env bash\nprintf "%b" {json.dumps(out)}\nexit 0\n')
-    bp.chmod(0o755)
+    write_stub(bp, f'#!/usr/bin/env bash\nprintf "%b" {json.dumps(out)}\nexit 0\n')
     return bp
 
 
@@ -9662,10 +9623,10 @@ def _wt_new_logger(tmp_path: Path) -> tuple[Path, Path]:
     log = tmp_path / "dispatched.log"
     log.touch()  # pre-created: a run that spawns NOTHING must read as empty, not as missing
     wt_new = tmp_path / "wtnew.sh"
-    wt_new.write_text(
-        f'#!/usr/bin/env bash\n{{ printf "%s" "$*" | tr "\\n" " "; printf "\\n"; }} >> "{log}"\n'
+    write_stub(
+        wt_new,
+        f'#!/usr/bin/env bash\n{{ printf "%s" "$*" | tr "\\n" " "; printf "\\n"; }} >> "{log}"\n',
     )
-    wt_new.chmod(0o755)
     return wt_new, log
 
 
@@ -9786,8 +9747,7 @@ def test_dispatch_batch_ignores_a_malformed_route_line(tmp_path: Path) -> None:
     # half-applied: queueing under an empty spoke key would write queued-/<issue>, which no
     # spoke ever reads and afk_done would then count as pending work forever.
     bp = tmp_path / "batch-plan.sh"
-    bp.write_text('#!/usr/bin/env bash\nprintf "%b" "route:264\\nroute:oops 263\\n"\nexit 0\n')
-    bp.chmod(0o755)
+    write_stub(bp, '#!/usr/bin/env bash\nprintf "%b" "route:264\\nroute:oops 263\\n"\nexit 0\n')
     wt_new, log = _wt_new_logger(tmp_path)
     state = tmp_path / "afk-state"
     expr = (
@@ -9991,8 +9951,7 @@ def test_warn_parked_last_escalates_past_bound_with_dependents(tmp_path: Path) -
     (statedir / "warned-state-5").write_text("3\t1\n")  # attempt 3 (>= bound), next-due long past
     ready_log = tmp_path / "ready.log"
     ready = tmp_path / "spoke-ready.sh"
-    ready.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
-    ready.chmod(0o755)
+    write_stub(ready, f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
     env = {
         "WT": str(spoke),
         "AFK_STATE_DIR": str(statedir),
@@ -10016,8 +9975,7 @@ def test_warn_parked_last_no_escalate_without_dependents(tmp_path: Path) -> None
     (statedir / "warned-state-5").write_text("3\t1\n")
     ready_log = tmp_path / "ready.log"
     ready = tmp_path / "spoke-ready.sh"
-    ready.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
-    ready.chmod(0o755)
+    write_stub(ready, f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
     env = {
         "WT": str(spoke),
         "AFK_STATE_DIR": str(statedir),
@@ -10046,8 +10004,7 @@ def test_warn_parked_last_attended_never_escalates(tmp_path: Path) -> None:
     (statedir / "warned-state-5").write_text("9\t1\n")  # well past any bound
     ready_log = tmp_path / "ready.log"
     ready = tmp_path / "spoke-ready.sh"
-    ready.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
-    ready.chmod(0o755)
+    write_stub(ready, f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
     env = {
         "WT": str(spoke),
         "AFK_STATE_DIR": str(statedir),
@@ -10075,8 +10032,7 @@ def _crash_ready_env(tmp_path: Path, spoke: Path, statedir: Path) -> dict[str, s
     statedir.mkdir(exist_ok=True)
     ready_log = tmp_path / "ready.log"
     ready = tmp_path / "spoke-ready.sh"
-    ready.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
-    ready.chmod(0o755)
+    write_stub(ready, f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{ready_log}"\n')
     return {
         "WT": str(spoke),
         "AFK_STATE_DIR": str(statedir),
