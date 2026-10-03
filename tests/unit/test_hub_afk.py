@@ -4595,6 +4595,11 @@ def _recover_env(
         "AFK_NOW": "1700000000",
         # #241: the revive/warn-park paths journal a decision — keep the gh issue comment OFF.
         "AFK_JOURNAL_GH_COMMENT": "0",
+        # Hermetic git (#384): a host's global ignore (core.excludesfile / XDG) can hide
+        # `.ai-toolkit/`, which would make a clean spoke look clean only on that host.
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_SYSTEM": "/dev/null",
+        "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
     }
     if redispatch_marker is not None:
         env["AFK_REDISPATCH_CMD"] = f"touch {redispatch_marker}"
