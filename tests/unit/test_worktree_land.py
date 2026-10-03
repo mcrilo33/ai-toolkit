@@ -47,6 +47,9 @@ _GIT_ENV.pop("GIT_SSH_COMMAND", None)
 # (branch never pushed / ahead / behind / --local-with-upstream). Distinct from 1 (generic
 # die), 3 (teardown-incomplete), and 4 (merge conflict) so auto_land can branch on the kind.
 _WT_LAND_PRECONDITION_EXIT = 5
+# A RED CI run is not a precondition (#381): the spoke repairs CI, a human push fixes nothing, so
+# it gets its own code and auto_land can route it to a CI-fix lane instead of a wrong "unpushed".
+_WT_LAND_CI_RED_EXIT = 6
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -133,6 +136,7 @@ def _run_land(
     issue_state: str = "OPEN",
     ci_runs: str = GREEN_RUNS,
     ci_green_only_for: str | None = None,
+    ci_else_runs: str = PENDING_RUNS,
     no_gh: bool = False,
     pytest_exit: int = 0,
     pytest_side_effect: str = "",
@@ -170,7 +174,7 @@ def _run_land(
     # (models CI that has not caught up with a freshly pushed merge commit).
     only_for = (
         f"case \"$*\" in *\"--commit {ci_green_only_for} \"*) ;; "
-        f"*\"run list\"*) printf '%s' '{PENDING_RUNS}'; exit 0 ;; esac\n"
+        f"*\"run list\"*) printf '%s' '{ci_else_runs}'; exit 0 ;; esac\n"
         if ci_green_only_for
         else ""
     )
@@ -686,16 +690,57 @@ def test_land_refuses_while_ci_is_pending(hub: Path, tmp_path: Path) -> None:
     assert _remote_sha(hub, "main") == before and wt.exists()
 
 
-def test_land_refuses_a_red_ci_with_the_precondition_exit(hub: Path, tmp_path: Path) -> None:
+def test_land_refuses_a_red_ci_with_its_own_exit_code(hub: Path, tmp_path: Path) -> None:
     wt = _make_spoke(hub, tmp_path, "feature/1-red", push=True)
     before = _remote_sha(hub, "main")
 
     proc, _ = _run_land(hub, tmp_path, "1", ci_runs=FAILED_RUNS)
 
-    # Only the spoke can fix a red run, so auto_land must escalate it, not retry (#354).
-    assert proc.returncode == _WT_LAND_PRECONDITION_EXIT
+    # Only the spoke can fix a red run, and a human push is not the fix: it gets its own exit
+    # code, never the "unpushed" precondition one (#381).
+    assert proc.returncode == _WT_LAND_CI_RED_EXIT
     assert f"CI failed ({CI_URL}" in proc.stderr
     assert _remote_sha(hub, "main") == before and wt.exists()
+
+
+def test_land_red_ci_exit_is_env_overridable_and_garbage_falls_back(
+    hub: Path, tmp_path: Path
+) -> None:
+    _make_spoke(hub, tmp_path, "feature/1-redenv", push=True)
+
+    custom, _ = _run_land(
+        hub, tmp_path, "1", ci_runs=FAILED_RUNS, extra_env={"WT_LAND_CI_RED_EXIT": "9"}
+    )
+    garbage, _ = _run_land(
+        hub, tmp_path, "1", ci_runs=FAILED_RUNS, extra_env={"WT_LAND_CI_RED_EXIT": "red"}
+    )
+
+    assert custom.returncode == 9
+    assert garbage.returncode == _WT_LAND_CI_RED_EXIT  # sanitized to the default, not 0 or 1
+
+
+def test_non_ff_sync_round_red_ci_exits_the_ci_red_code(hub: Path, tmp_path: Path) -> None:
+    wt = _make_spoke(hub, tmp_path, "feature/1-syncred", push=True, ready=True)
+    tip = _git(wt, "rev-parse", "HEAD").strip()
+    _diverge_hub(hub)
+    before = _remote_sha(hub, "main")
+
+    # Green for the ready SHA, RED for the merged SHA the sync round pushes.
+    proc, _ = _run_land(hub, tmp_path, "1", ci_green_only_for=tip, ci_else_runs=FAILED_RUNS)
+
+    assert proc.returncode == _WT_LAND_CI_RED_EXIT, proc.stderr
+    assert f"CI failed ({CI_URL}" in proc.stderr
+    assert _remote_sha(hub, "main") == before and wt.exists()
+
+
+def test_unpushed_branch_still_exits_the_precondition_code_not_ci_red(
+    hub: Path, tmp_path: Path
+) -> None:
+    _make_spoke(hub, tmp_path, "feature/1-unpushed", push=False)
+
+    proc, _ = _run_land(hub, tmp_path, "1", ci_runs=FAILED_RUNS)
+
+    assert proc.returncode == _WT_LAND_PRECONDITION_EXIT, proc.stderr
 
 
 def test_land_refuses_when_no_ci_run_exists_for_the_sha(hub: Path, tmp_path: Path) -> None:
@@ -756,7 +801,7 @@ def test_force_land_without_marker_still_requires_ci(hub: Path, tmp_path: Path) 
     red, _ = _run_land(hub, tmp_path, "1", "--force-land", ci_runs=FAILED_RUNS)
     green, logs = _run_land(hub, tmp_path, "1", "--force-land")
 
-    assert red.returncode == _WT_LAND_PRECONDITION_EXIT
+    assert red.returncode == _WT_LAND_CI_RED_EXIT
     assert green.returncode == 0, green.stderr
     assert _log_text(logs["pytest"]) == ""
 
