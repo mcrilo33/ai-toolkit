@@ -79,6 +79,27 @@ Orca is a prerequisite of this repo and of every synced repo: `worktree-new.sh` 
   `orca orchestration run-create --objective "<what this session coordinates>"`. The seed
   prompt is delivered by `orca orchestration worker-start`, which refuses any other caller.
 
+### What Orca shows for a spoke
+
+- **Notifications.** Orca's native agent notifications cover a spoke that is waiting, done or
+  asking permission (Settings). ai-toolkit sends none for spokes: the global
+  osascript `Notification` hook in `~/.claude/settings.json` is user-owned, so remove it by
+  hand to avoid doubles; `hub-notify.sh` only pings drain-level events (`blocked/<N>`,
+  warnings, test-budget breaches, drain complete).
+- **Step status.** At each cycle step (plan gate, RED, GREEN, review, pushed, CI pending or
+  failed, ready, accepted, blocked) `orca_step_status` in `scripts/orca-lib.sh` runs
+  `orca worktree set --worktree path:<wt> --comment "cycle: <step>" --workspace-status <column>`,
+  so the sidebar shows the step. Columns: `in-progress` while building, `in-review` from review
+  onward. It is best-effort and spoke-only; the GitHub `status:*` labels stay. Landing tears the
+  worktree down, so there is no `landed` step.
+- **Keep awake.** `keepComputerAwakeWhileAgentsRun` is a GUI-only Orca setting (Settings): the
+  `orca` CLI has no config command and `orca.yaml` has no key for it. Turn it on before an
+  unattended `/afk` window; `/afk` no longer runs `caffeinate`.
+- **Agent-session search.** Enable the agent-session index in Orca Settings, then search every
+  past session's full text from the app or the CLI: `orca search "<query>" [--scope conversation]
+  [--agent claude] [--since <iso>] [--sort newest]`, and `orca search --index-status` to check
+  the index.
+
 > [!NOTE]
 > The skills and the `planning-hub` rule invoke the helpers at the canonical
 > `.ai-toolkit/scripts/` path so the same reference resolves in this checkout and in any

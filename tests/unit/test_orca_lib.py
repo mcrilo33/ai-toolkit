@@ -769,6 +769,7 @@ def test_identity_reads_survive_set_e_without_an_identity_file(tmp_path: Path) -
         ("pushed", "in-review"),
         ("CI pending", "in-review"),
         ("CI failed", "in-review"),
+        ("accepted", "in-review"),
         ("ready", "in-review"),
         ("blocked", "in-progress"),
     ],

@@ -1,15 +1,12 @@
 #!/usr/bin/env bash
-# hub-notify.sh — the hub is the single notifier (issue #146).
+# hub-notify.sh — the hub notifies on drain-level events only (issues #146, #388).
 #
-# Spokes silence their own idle notifications (the synced config forces
-# preferredNotifChannel=notifications_disabled), so per-turn spoke noise is
-# gone. This watcher restores the ONE channel that matters: it fires a single OS
-# notification per NEW lifecycle transition the hub already tracks —
-#   gate/<N>    → "#N parked at <gate> — reply to approve"
-#   ready/<N>   → "#N done → /land N"
+# Orca notifies natively when a spoke's agent is waiting, done or asking permission, and the synced
+# config forces preferredNotifChannel=notifications_disabled, so per-spoke noise is gone. This
+# watcher fires a single OS notification per NEW drain-level transition the hub already tracks —
 #   blocked/<N> → "#N BLOCKED — <reason>"
-# (mode-gating — silencing gate/ready under a live /afk drain — lands in the
-# next subtask; this layer fires every class unconditionally.)
+# plus the warned, test-budget and drain-complete records below. Spoke gate/ready markers still
+# flip their GitHub status:* label (the mirror pass) but ping nothing.
 # keyed on the same git-native marker tags the spoke pushes (issue #16). Run it
 # on the hub (main checkout), ideally on the existing hub loop next to
 # hub-ready-watch.sh; quiet when there is no new transition.
@@ -58,19 +55,11 @@ case "$common_dir" in
 esac
 seen_file="${HUB_NOTIFY_SEEN_FILE:-$common_dir/hub-notify-seen}"
 
-# afk-mode (issue #146): hub-afk arms a drain window by writing its end bound to
-# .afk-state (AFK_STATE overrides). Under a LIVE drain the answerer services gate
-# parks and the drain auto-lands ready spokes, so only blocked/<N> (the escalation
-# a human must act on) should ping; attended, every class pings.
-#
-# Gate on supervisor LIVENESS, not mere state presence (issue #215). A crashed
-# drain leaves .afk-state armed with no process behind it; keying suppression on
-# "state non-empty" would then swallow every gate/ready ping forever — a silent
-# degrade whose only recovery was --off or a respawn. So mirror hub-afk.sh's
-# afk_supervisor_state: armed state counts as an active drain ONLY when the
-# heartbeat's pid (its first whitespace field, AFK_HEARTBEAT overrides) is a live
-# process. A gone/garbled/absent heartbeat pid is a STALE window — treated as
-# attended here, so the pings still fire.
+# afk-mode (issues #146, #215): hub-afk arms a drain window by writing its end bound to .afk-state
+# (AFK_STATE overrides). Only the test-budget ping below is drain-gated: it stays quiet under a
+# LIVE drain, whose filed followup is the durable record. Liveness, not mere state presence: a
+# crashed drain leaves .afk-state armed, so the window counts as active ONLY when the heartbeat's
+# pid (AFK_HEARTBEAT overrides) is a live process; a gone/garbled/absent pid is STALE = attended.
 afk_state_file="${AFK_STATE:-$common_dir/.afk-state}"
 afk_heartbeat_file="${AFK_HEARTBEAT:-$common_dir/.afk-heartbeat}"
 afk_active=0
@@ -110,39 +99,17 @@ tag_field() {
   git -C "$main_root" for-each-ref --format="%($2)" "refs/tags/$1" 2>/dev/null
 }
 
-# message_for <kind> <issue> <tag> — the notification text for a marker class.
-# The class comes from the tag namespace (robust); subject/body only enrich.
-# Assumes the ANNOTATED markers spoke-ready.sh emits (gate subject "plan";
-# blocked subject "blocked" + reason in the body). On a lightweight tag,
-# %(contents:*) returns the pointed-to COMMIT's message — degraded input only.
+# message_for <issue> <tag> — the notification text for a blocked/<N> marker: the reason from the
+# annotated tag's body (spoke-ready.sh --blocked -m), else a non-state subject, else "needs a human".
 message_for() {
-  local kind="$1" issue="$2" tag="$3" gate reason subject qcm
-  case "$kind" in
-    ready)
-      printf '#%s done → /land %s' "$issue" "$issue" ;;
-    gate)
-      gate="$(tag_field "$tag" contents:subject)"
-      [ -n "$gate" ] || gate="gate"
-      # When the gate-broker attended adapter (#155) has written a QCM surface for this
-      # gate, point the human at it; otherwise the plain approve ping. The surface path
-      # mirrors gate-broker.sh's _broker_qcm_dir exactly — GATE_BROKER_QCM_DIR wins, then
-      # AFK_STATE_DIR (the state-dir override _afk_state_dir honors), then the git-common
-      # -dir default — so a surface written by the broker is always found here.
-      qcm="${GATE_BROKER_QCM_DIR:-${AFK_STATE_DIR:-$common_dir/ai-toolkit-afk}/gate-broker}/qcm-$issue.md"
-      if [ -f "$qcm" ]; then
-        printf '#%s parked at %s gate — resolve via the gate-broker QCM' "$issue" "$gate"
-      else
-        printf '#%s parked at %s gate — reply to approve' "$issue" "$gate"
-      fi ;;
-    blocked)
-      reason="$(tag_field "$tag" contents:body)"
-      if [ -z "$reason" ]; then
-        subject="$(tag_field "$tag" contents:subject)"
-        [ "$subject" = "blocked" ] || reason="$subject"
-      fi
-      [ -n "$reason" ] || reason="needs a human"
-      printf '#%s BLOCKED — %s' "$issue" "$reason" ;;
-  esac
+  local issue="$1" tag="$2" reason subject
+  reason="$(tag_field "$tag" contents:body)"
+  if [ -z "$reason" ]; then
+    subject="$(tag_field "$tag" contents:subject)"
+    [ "$subject" = "blocked" ] || reason="$subject"
+  fi
+  [ -n "$reason" ] || reason="needs a human"
+  printf '#%s BLOCKED — %s' "$issue" "$reason"
 }
 
 # Best-effort fetch: a finished spoke's marker is already locally visible
@@ -164,16 +131,12 @@ current="$(
 seen=""
 [ -f "$seen_file" ] && seen="$(cat "$seen_file" 2>/dev/null)"
 
-# The set to persist as last-seen. It is NOT simply "$current": a marker
-# suppressed under a live drain is deliberately withheld from it (issue #215), so
-# the suppressed transition re-evaluates — and pings — once the drain ends or the
-# supervisor dies. Recording a suppressed marker seen would LOSE its ping, not
-# defer it. Already-seen markers stay seen (steady state); newly-pinged ones
-# become seen so they fire exactly once.
+# The set to persist as last-seen: already-seen blocked markers stay seen (steady state);
+# newly-pinged ones become seen so they fire exactly once.
 persist=""
 while IFS=' ' read -r tag sha; do
   [ -n "$tag" ] || continue
-  kind="${tag%%/*}"
+  [ "${tag%%/*}" = blocked ] || continue
   issue="${tag#*/}"
   # Only numeric issues carry a marker; ignore anything malformed.
   case "$issue" in
@@ -185,22 +148,14 @@ while IFS=' ' read -r tag sha; do
     persist+="$tag $sha"$'\n'
     continue
   fi
-  # Under a LIVE drain, suppress everything but blocked/<N> — and do NOT record it
-  # seen, so the withheld ping is delivered on a later poll once the drain is over
-  # (or crashed → stale, handled above). A live drain is expected to service
-  # (answer) or escalate (blocked/<N>) each park before its window ends.
-  if [ "$afk_active" -eq 1 ] && [ "$kind" != "blocked" ]; then
-    continue
-  fi
-  msg="$(message_for "$kind" "$issue" "$tag")"
+  msg="$(message_for "$issue" "$tag")"
   [ -n "$msg" ] && notify "$msg"
   persist+="$tag $sha"$'\n'
 done <<<"$current"
 
 # Persist the notified/steady-state set as last-seen. Markers that vanished
-# (landed → tag consumed) or were suppressed this run drop out, so a future reuse
-# of the issue number — or the end of a drain — re-fires correctly. An empty set
-# truncates the file rather than seeding a lone-newline line. Each entry already
+# (landed → tag consumed) drop out, so a future reuse of the issue number re-fires correctly.
+# An empty set truncates the file rather than seeding a lone-newline line. Each entry already
 # carries its trailing newline.
 mkdir -p "$(dirname "$seen_file")" 2>/dev/null || true
 if [ -n "$persist" ]; then

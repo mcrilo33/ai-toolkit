@@ -259,6 +259,15 @@ orca_worker_done() {
     ${cap:+--dispatch-capability "$cap"}
 }
 
+# orca_step_status <wt> <step> -> publish the solo-cycle step as the worktree's Orca comment and board
+# column, so the sidebar shows where the spoke is (#388). Best-effort: a status write never fails the
+# step it describes (AFK principle #6), and without Orca it is a no-op.
+orca_step_status() {
+  local status=in-progress
+  case "$2" in review | pushed | accepted | ready | CI*) status=in-review ;; esac
+  orca_json worktree set --worktree "path:$1" --comment "cycle: $2" --workspace-status "$status" >/dev/null 2>&1 || true
+}
+
 # orca_ask <wt> <question> <options-csv> <timeout-ms> | orca_ask_resume <wt> <msg_id> <timeout-ms>
 # -> block in `orchestration ask` for the coordinator's reply. Prints the answer (rc 0). rc 3: the
 # timeout elapsed and the question is STILL PENDING (its id is in ORCA_ASK_ID: resume it, never ask

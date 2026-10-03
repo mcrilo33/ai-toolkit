@@ -97,16 +97,14 @@ loop (`/loop 2m bash .ai-toolkit/scripts/hub-ready-watch.sh`). It is detection o
 - Offline-safe: a finished spoke's tag is locally visible (shared ref store), so a failed
   fetch is non-fatal and local markers still surface.
 
-The same loop is also the hub's **single OS-notifier** (issue #146). Spokes silence
-their own per-turn idle notifications (the synced config sets
-`preferredNotifChannel: notifications_disabled`), and each `hub-ready-watch.sh` run
-invokes the co-located `hub-notify.sh`, which fires exactly one desktop notification
-(`osascript`) per NEW lifecycle transition — `gate/<N>` "parked — reply to approve",
-`ready/<N>` "done → /land N", `blocked/<N>` "BLOCKED — needs a human" — deduped on its
-own last-seen set. It is **mode-aware**: under an `/afk` drain it suppresses the
-`gate`/`ready` pings (the answerer services parks; the drain auto-lands ready spokes)
-and notifies only on `blocked/<N>` escalation. So the one loop you already run both
-prints the land proposals and pings you the moment a spoke needs you.
+The same loop also carries the hub's **drain-level OS notifications** (issues #146, #388).
+Spoke events (waiting, done, permission) are Orca's native agent notifications; the synced
+config sets `preferredNotifChannel: notifications_disabled` so Claude does not double them.
+Each `hub-ready-watch.sh` run invokes the co-located `hub-notify.sh`, which fires one desktop
+notification (`osascript`) per NEW `blocked/<N>` "BLOCKED — needs a human", plus the warned,
+test-budget and drain-complete records, deduped on its own last-seen set. `gate/<N>` and
+`ready/<N>` ping nothing (they still flip the issue's `status:*` label). So the one loop you
+already run both prints the land proposals and pings you when a drain needs you.
 
 ### Telemetry watchdog (when spokes export OTel)
 

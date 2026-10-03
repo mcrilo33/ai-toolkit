@@ -442,13 +442,13 @@ def test_status_label_mirror_opt_out_makes_no_calls(hub: Path, tmp_path: Path) -
 
 
 def test_status_label_mirror_survives_offline_gh(hub: Path, tmp_path: Path) -> None:
-    _git(hub, "tag", "ready/1", "feature/1-work")
+    _git(hub, "tag", "blocked/1", "feature/1-work")
 
     proc, messages = _run(hub, tmp_path, env_extra={"GH_MIRROR_RC": "1"})
 
     # A failing gh never breaks the watcher — the ping still fires.
     assert proc.returncode == 0, proc.stderr
-    assert any("/land 1" in m for m in messages)
+    assert any("#1 BLOCKED" in m for m in messages)
 
 
 # ── issue #241: warned-record pings (the /afk answerer warns instead of blocking) ──

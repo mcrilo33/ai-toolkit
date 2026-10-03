@@ -56,9 +56,11 @@
 
 set -euo pipefail
 
-# Telemetry opt-in gate. On the common non-witness call, touch nothing before any
-# lib is sourced or any subprocess runs.
-[ "${AI_TOOLKIT_TELEMETRY:-}" = "1" ] || [ -n "${AI_TOOLKIT_OTEL_SPAN_ENDPOINT:-}" ] || exit 0
+# Opt-in gate: a telemetry sink, or an Orca terminal (the step is also published as the Orca
+# worktree comment, #388). On the common non-witness call, touch nothing before any lib is
+# sourced or any subprocess runs.
+[ "${AI_TOOLKIT_TELEMETRY:-}" = "1" ] || [ -n "${AI_TOOLKIT_OTEL_SPAN_ENDPOINT:-}" ] \
+  || [ -n "${ORCA_WORKTREE_ID:-}" ] || exit 0
 
 # Without jq we cannot safely read the payload; degrade to a no-op.
 command -v jq >/dev/null 2>&1 || exit 0
@@ -83,9 +85,23 @@ INPUT=$(read_stdin)
 source "$HOOK_DIR/lib/identity.sh"
 ai_toolkit_identity_is_spoke "$(_telemetry_project_root)" env || exit 0
 
-# Emit one marker, idempotent per (phase, key). Guarded like the #139 callers so a
-# missing emit layer can never fail the hook.
+# Publish the step as the Orca worktree comment (#388). The lib is the synced spoke copy, else the
+# toolkit checkout's; a missing lib or Orca skips quietly, like every best-effort write here.
+_orca_step() {
+  local lib
+  [ -n "${ORCA_WORKTREE_ID:-}" ] || return 0
+  for lib in "$(_telemetry_project_root)/.ai-toolkit/scripts/orca-lib.sh" "$HOOK_DIR/../../scripts/orca-lib.sh"; do
+    [ -f "$lib" ] || continue
+    . "$lib"
+    orca_step_status "$(_telemetry_project_root)" "$1"
+    return 0
+  done
+}
+
+# Emit one marker, idempotent per (phase, key), and publish the step to Orca. Guarded like the
+# #139 callers so a missing emit layer can never fail the hook.
 _mark() {
+  case "$1" in red) _orca_step RED ;; green) _orca_step GREEN ;; push) _orca_step pushed ;; *) _orca_step "$1" ;; esac
   command -v telemetry_mark_cycle_step >/dev/null 2>&1 || return 0
   telemetry_mark_cycle_step "$1" "${2:-}"
 }

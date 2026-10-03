@@ -314,6 +314,13 @@ verify_ready_preconditions() {
   fi
 }
 
+# _orca_step <step> -> publish the cycle step on this worktree's Orca comment (#388). Spoke-only: the
+# hub also runs --blocked over a spoke and must not relabel its own worktree.
+_orca_step() {
+  [ -n "${WT_SPOKE:-}" ] && command -v orca_step_status >/dev/null 2>&1 || return 0
+  orca_step_status "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" "$1"
+}
+
 # verify_ci_green <issue> — exit 1 unless CI reports success for HEAD's exact SHA (#378).
 # HEAD == @{upstream} was just verified, so this is the SHA the push put on origin.
 # Polls up to WT_READY_CI_WAIT seconds (default 540: under the 10-minute tool timeout; a
@@ -326,6 +333,7 @@ verify_ci_green() {
     echo "→ CI is green for ${sha:0:9} ($WT_CI_URL)"
     return 0
   fi
+  case "$rc" in 1) _orca_step "CI failed" ;; 2 | 3) _orca_step "CI pending" ;; esac
   echo "spoke-ready: refusing ready/$issue — $(wt_ci_refusal "$rc")." >&2
   case "$rc" in
     1) echo "  Fix it on the branch, push (bash .ai-toolkit/scripts/spoke-push.sh), then re-run." >&2 ;;
@@ -596,6 +604,7 @@ _tlog_state_for_kind() {
 }
 wt_tlog_transition "$ISSUE" "$(_tlog_state_for_kind "$KIND")" spoke-ready.sh \
   "--$KIND" "{\"tip\":\"$(git rev-parse --short HEAD 2>/dev/null || echo unknown)\"}"
+_orca_step "$([ "$KIND" = gate ] && echo "plan gate" || { [ "$KIND" = accept ] && echo accepted || echo "$KIND"; })"
 
 # --- drain this subtask from the queue (issue #278) ---------------------------
 # A per-subtask ready/<N> that REACHED origin is the proof that subtask shipped, so drop its
