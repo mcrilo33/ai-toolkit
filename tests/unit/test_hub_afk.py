@@ -4584,6 +4584,10 @@ def _recover_env(
     statedir.mkdir()
     (spoke / ".ai-toolkit").mkdir(parents=True, exist_ok=True)
     (spoke / ".ai-toolkit" / "spoke-run-id").write_text("feature/5-x+1700000000\n")
+    # A real spoke gitignores `.ai-toolkit/` (the sync writes it); without that the run-id file
+    # makes a clean spoke dirty, and recover_dead_panes resumes it instead of re-dispatching.
+    with (spoke / ".git" / "info" / "exclude").open("a") as exclude:
+        exclude.write(".ai-toolkit/\n")
 
     expr = f'inflight_worktrees() {{ printf "{spoke}\\t5\\n"; }}; recover_dead_panes'
     env = {
