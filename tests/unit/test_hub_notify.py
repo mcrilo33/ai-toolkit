@@ -396,7 +396,7 @@ def test_status_label_flip_is_deduped(hub: Path, tmp_path: Path) -> None:
     assert _status_edits(tmp_path) == [], "a steady marker must not re-flip the label"
 
 
-def test_status_label_flips_even_when_ping_afk_suppressed(hub: Path, tmp_path: Path) -> None:
+def test_status_label_flips_for_a_marker_that_pings_nothing(hub: Path, tmp_path: Path) -> None:
     # A gate marker pings nothing (Orca notifies natively), but the label must still flip —
     # the remote issue view must reflect state during a drain.
     _git(hub, "tag", "-a", "-m", "plan", "gate/1", "feature/1-work")
@@ -584,3 +584,27 @@ def test_budget_breach_fires_when_attended(hub: Path, tmp_path: Path) -> None:
     )
 
     assert any("test-budget breach" in m for m in messages), "attended: the breach must ping"
+
+
+@pytest.mark.parametrize("heartbeat", [None, "dead", "garbled"])
+def test_budget_breach_pings_when_the_drain_window_is_stale(
+    hub: Path, tmp_path: Path, heartbeat: str | None
+) -> None:
+    # An armed .afk-state whose supervisor is gone (#215) is attended: a stale drain must not
+    # silence the budget ping forever.
+    statedir = tmp_path / "sd"
+    statedir.mkdir()
+    (statedir / "test-budget-breach-suite.txt").write_text("#336 test-budget breach\n")
+    state = tmp_path / "armed-state"
+    state.write_text("drain\n")
+    extra = {"AFK_STATE": str(state), "AFK_HEARTBEAT": str(tmp_path / "no-heartbeat")}
+    if heartbeat:
+        hb = tmp_path / "heartbeat"
+        hb.write_text(f"{_dead_pid() if heartbeat == 'dead' else 'xyz'} 0\n")
+        extra["AFK_HEARTBEAT"] = str(hb)
+
+    _proc, messages = _run(
+        hub, tmp_path, env_extra=_budget_env(statedir, tmp_path / "bseen", **extra)
+    )
+
+    assert any("test-budget breach" in m for m in messages)

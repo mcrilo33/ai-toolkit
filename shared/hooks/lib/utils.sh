@@ -1108,3 +1108,21 @@ run_under_tripwire_observe() {
   fi
   return "$rc"
 }
+
+# hook_orca_step <root> <step> -> publish the cycle step as the spoke's Orca worktree comment (#388).
+# orca-lib: the main checkout's synced copy (a spoke's .ai-toolkit holds none), else the source tree's.
+hook_orca_step() {
+  local lib here common
+  [ -n "${ORCA_WORKTREE_ID:-}" ] || return 0
+  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  . "$here/identity.sh"
+  ai_toolkit_identity_is_spoke "$1" env || return 0
+  common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  for lib in "$1/.ai-toolkit/scripts/orca-lib.sh" "${common%/*}/.ai-toolkit/scripts/orca-lib.sh" \
+    "$here/../../../scripts/orca-lib.sh"; do
+    [ -f "$lib" ] || continue
+    . "$lib"
+    command -v orca_step_status >/dev/null 2>&1 && orca_step_status "$1" "$2"
+    return 0
+  done
+}

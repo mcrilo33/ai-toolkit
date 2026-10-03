@@ -128,9 +128,7 @@ if command -v telemetry_mark_cycle_step >/dev/null 2>&1; then
   telemetry_mark_cycle_step push "" "$_SP_T0"
 fi
 # Orca sidebar (#388): the pushed step, spoke-only like the cycle marker above.
-if [ -n "${WT_SPOKE:-}" ] && command -v orca_step_status >/dev/null 2>&1; then
-  orca_step_status "$(git rev-parse --show-toplevel)" pushed
-fi
+[ -z "${WT_SPOKE:-}" ] || orca_step_status "$(git rev-parse --show-toplevel)" pushed
 
 # Final subtask: emit the ready/<issue> completion marker via the canonical
 # marker emitter (issue #45) — one annotated, force-moved (idempotent) tag pushed

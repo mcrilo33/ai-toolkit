@@ -261,11 +261,13 @@ orca_worker_done() {
 
 # orca_step_status <wt> <step> -> publish the solo-cycle step as the worktree's Orca comment and board
 # column, so the sidebar shows where the spoke is (#388). Best-effort: a status write never fails the
-# step it describes (AFK principle #6), and without Orca it is a no-op.
+# step it describes (AFK principle #6), but a refused write says so on stderr; without Orca it is silent.
 orca_step_status() {
   local status=in-progress
   case "$2" in review | pushed | accepted | ready | CI*) status=in-review ;; esac
-  orca_json worktree set --worktree "path:$1" --comment "cycle: $2" --workspace-status "$status" >/dev/null 2>&1 || true
+  orca_json worktree set --worktree "path:$1" --comment "cycle: $2" --workspace-status "$status" >/dev/null 2>&1 \
+    || { command -v orca >/dev/null 2>&1 && _orca_err "could not publish step '$2': ${ORCA_ERR:-rc $ORCA_RC}"; }
+  return 0
 }
 
 # orca_ask <wt> <question> <options-csv> <timeout-ms> | orca_ask_resume <wt> <msg_id> <timeout-ms>

@@ -371,7 +371,7 @@ parent-span-export:
 # concept, so — like afk-notify-wake — the event lives in the claude block and
 # Copilot/Cursor stay unwired (review-stamp-guard already owns Cursor's review path).
 cycle-step-mark:
-  description: "Derive solo-cycle step markers (red/green/review/push) from commit/push/review witnesses on PostToolUse; telemetry-only, idempotent per (phase, HEAD)"
+  description: "Derive solo-cycle step markers (red/green/review/push) from commit/push/review witnesses on PostToolUse; emits telemetry and publishes the step to the Orca worktree comment, idempotent per (phase, HEAD)"
   tier: 3
   claude:
     event: postToolUse

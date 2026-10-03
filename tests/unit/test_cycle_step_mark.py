@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -572,3 +573,50 @@ class TestOrcaStatus:
         _run(_bash_payload("git commit -m 'feat: thing'"), env, repo)
 
         assert self._comments(bindir) == []
+
+    def test_push_publishes_pushed(self, repo: Path, tmp_path: Path, telemetry_dir: Path) -> None:
+        env, bindir = self._orca_env(tmp_path, telemetry_dir)
+        _commit(repo, env, "feat: thing")
+        _git(repo, env, "push", "-q", "-u", "origin", "feature/178-derive")
+
+        _run(_bash_payload("git push -u origin feature/178-derive"), env, repo)
+
+        assert self._comments(bindir) == ["cycle: pushed"]
+
+    def test_a_non_spoke_orca_terminal_publishes_nothing(
+        self, repo: Path, tmp_path: Path, telemetry_dir: Path
+    ) -> None:
+        env, bindir = self._orca_env(tmp_path, telemetry_dir)
+        env.pop("WT_SPOKE")
+        _commit(repo, env, "feat: thing")
+
+        _run(_bash_payload("git commit -m 'feat: thing'"), env, repo)
+
+        assert self._comments(bindir) == []
+
+    def test_an_installed_hook_finds_orca_lib_in_the_main_checkouts_synced_scripts(
+        self, repo: Path, tmp_path: Path, telemetry_dir: Path
+    ) -> None:
+        # A spoke's own .ai-toolkit/ is git-excluded and holds no scripts; the hook is installed
+        # under .claude/hooks/scripts, so neither of its own neighbours has the lib.
+        env, bindir = self._orca_env(tmp_path, telemetry_dir)
+        scripts = repo / ".ai-toolkit" / "scripts"
+        scripts.mkdir(parents=True)
+        shutil.copy(ROOT / "scripts" / "orca-lib.sh", scripts / "orca-lib.sh")
+        installed = tmp_path / "installed" / ".claude" / "hooks" / "scripts"
+        shutil.copytree(HOOKS_DIR, installed)
+        spoke = tmp_path / "linked-spoke"
+        _git(repo, env, "worktree", "add", "-q", "-b", "feature/178-linked", str(spoke))
+        _commit(spoke, env, "feat: linked work")
+
+        result = subprocess.run(
+            ["bash", str(installed / "cycle-step-mark.sh")],
+            input=_bash_payload("git commit -m 'feat: linked work'"),
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=str(spoke),
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert self._comments(bindir) == ["cycle: GREEN"]

@@ -314,12 +314,9 @@ verify_ready_preconditions() {
   fi
 }
 
-# _orca_step <step> -> publish the cycle step on this worktree's Orca comment (#388). Spoke-only: the
-# hub also runs --blocked over a spoke and must not relabel its own worktree.
-_orca_step() {
-  [ -n "${WT_SPOKE:-}" ] && command -v orca_step_status >/dev/null 2>&1 || return 0
-  orca_step_status "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" "$1"
-}
+# _orca_step <step> -> publish the cycle step as this worktree's Orca comment (#388); spoke-only (the hub
+# also runs --blocked over a spoke and must not relabel its own worktree).
+_orca_step() { [ -z "${WT_SPOKE:-}" ] || orca_step_status "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" "$1"; }
 
 # verify_ci_green <issue> — exit 1 unless CI reports success for HEAD's exact SHA (#378).
 # HEAD == @{upstream} was just verified, so this is the SHA the push put on origin.
@@ -604,7 +601,7 @@ _tlog_state_for_kind() {
 }
 wt_tlog_transition "$ISSUE" "$(_tlog_state_for_kind "$KIND")" spoke-ready.sh \
   "--$KIND" "{\"tip\":\"$(git rev-parse --short HEAD 2>/dev/null || echo unknown)\"}"
-_orca_step "$([ "$KIND" = gate ] && echo "plan gate" || { [ "$KIND" = accept ] && echo accepted || echo "$KIND"; })"
+case "$KIND" in gate) _orca_step "plan gate" ;; accept) _orca_step accepted ;; *) _orca_step "$KIND" ;; esac
 
 # --- drain this subtask from the queue (issue #278) ---------------------------
 # A per-subtask ready/<N> that REACHED origin is the proof that subtask shipped, so drop its

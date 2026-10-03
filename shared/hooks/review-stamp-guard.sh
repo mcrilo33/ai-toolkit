@@ -50,6 +50,7 @@ esac
 # approve retried on the same diff emits nothing; a re-review after fix
 # commits sits on a new HEAD and earns a fresh marker.
 mark_step_review() {
+  hook_orca_step "$(project_root_from_payload "$INPUT")" review
   if command -v telemetry_mark_cycle_step >/dev/null 2>&1; then
     telemetry_mark_cycle_step review
   fi

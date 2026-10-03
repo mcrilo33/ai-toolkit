@@ -6,8 +6,8 @@
 # watcher fires a single OS notification per NEW drain-level transition the hub already tracks —
 #   blocked/<N> → "#N BLOCKED — <reason>"
 # plus the warned, test-budget and drain-complete records below. Spoke gate/ready markers still
-# flip their GitHub status:* label (the mirror pass) but ping nothing.
-# keyed on the same git-native marker tags the spoke pushes (issue #16). Run it
+# flip their GitHub status:* label (the mirror pass) but ping nothing. Transitions are keyed on the
+# same git-native marker tags the spoke pushes (issue #16). Run it
 # on the hub (main checkout), ideally on the existing hub loop next to
 # hub-ready-watch.sh; quiet when there is no new transition.
 #
@@ -168,9 +168,8 @@ fi
 # hub-notify is the single writer that mirrors a spoke-emitted gate/ready/blocked
 # marker transition onto its GitHub issue's status:* label. Runs as a SEPARATE pass
 # with its OWN dedup seen-set (HUB_LABEL_SEEN_FILE), so the label flips exactly once
-# per new marker sha — and DECOUPLED from the ping's afk suppression above: under a
-# live drain the ping is withheld, but the label must still reflect state (that is
-# the whole point of the remote mirror). Best-effort throughout: skipped entirely
+# per new marker sha, for every marker class (gate and ready flip a label though they ping
+# nothing; the remote issue view must reflect state during a drain). Best-effort throughout: skipped entirely
 # when the mirror is disabled, gh is absent, or worktree-lib didn't source (the
 # helper is undefined) — in which case the label-seen-set is left untouched so the
 # flip is retried once the precondition returns.
@@ -255,8 +254,7 @@ fi
 # test-budget-breach-<slug>.txt per CURRENT breach under the AFK state dir (the same dir
 # the warned-* records above live in). Fire exactly ONE OS notification per NEW breach —
 # keyed on the record's basename + a content hash, so a CHANGED breach (a worse regression)
-# re-fires while a steady one stays quiet — with its OWN seen-set. Mode-aware like the
-# gate/ready pings: suppressed under a LIVE drain (the watcher already filed a followup —
+# re-fires while a steady one stays quiet — with its OWN seen-set. Mode-aware: suppressed under a LIVE drain (the watcher already filed a followup —
 # the durable unattended record — so the desktop ping is for the ATTENDED operator), fired
 # when attended. Skipping the whole pass under a drain leaves the seen-set untouched, so a
 # withheld breach still fires once the drain ends. Quiet when nothing breaches.
