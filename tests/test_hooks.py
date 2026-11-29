@@ -588,8 +588,10 @@ def test_relay_question_carries_the_whole_change_whatever_the_tool(relay, tool, 
 def test_relay_truncates_only_past_a_cap_and_says_so(relay):
     q = relay.run("Write", {"file_path": "/w/a", "content": "A" * 300}, PERMISSION_RELAY_CAP=100).question
     assert "A" * 100 in q and "A" * 101 not in q and "truncated" in q
-    q = relay.run("Write", {"file_path": "/w/a", "content": "B" * 300}).question  # the default cap is generous
-    assert "B" * 300 in q and "truncated" not in q
+    q = relay.run("Bash", {"command": "B" * 18_000}).question  # the default cap passes a large change whole
+    assert "B" * 18_000 in q and "truncated" not in q
+    q = relay.run("Bash", {"command": "C" * 30_001}).question
+    assert "C" * 30_000 in q and "C" * 30_001 not in q and "[truncated: 30001 chars in all]" in q
 
 
 @pytest.mark.parametrize("tool", ["AskUserQuestion", "ExitPlanMode"])
