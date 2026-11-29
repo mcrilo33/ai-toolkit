@@ -480,5 +480,5 @@ def test_the_generic_launcher_hands_an_agent_with_its_own_launcher_to_it(run, st
     env = accounts(tmp_path, "max client")
     r = run([AGENT, "claude", "--account", "client", "-p"], cwd=repo.root, **env)
     argv = stubs.calls("claude")[0]
-    assert r.returncode == 0 and argv[:2] == ["--settings", COORD_SETTINGS(tk)] and argv[-1] == "-p", r.stderr   # the guards ride along
+    assert r.returncode == 0 and argv[-3:] == ["--settings", COORD_SETTINGS(tk), "-p"], r.stderr   # the guards ride along, after the account's user MCP list
     assert f"CLAUDE_CONFIG_DIR={env['HOME']}/.claude-client\n" in stubs.env("claude")
