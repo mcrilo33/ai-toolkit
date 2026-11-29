@@ -1,9 +1,10 @@
 import json
 
 import pytest
-from conftest import V2
+from conftest import STUB, V2
 
 SPOKE = str(V2 / "bin/claude-spoke")
+AGENT = str(V2 / "bin/agent-spoke")
 
 
 def MCP(tk, *local):
@@ -359,3 +360,125 @@ def test_an_account_flag_in_an_unsynced_project_is_refused(run, stubs, repo, tmp
     env = accounts(tmp_path, "max client")
     r = run([SPOKE, "--account", "client"], cwd=repo.wt("plain"), **env)
     assert r.returncode != 0 and "not listed" in r.stderr and stubs.calls("claude") == []
+
+
+# a stub `security`: prints the item named after -s from $KEYCHAIN_DIR, as the real one does with -w; exit 44 when there is no such item
+SECURITY = """#!/bin/bash
+while [ $# -gt 0 ]; do [ "$1" != -s ] || item=$2; shift; done
+[ -f "$KEYCHAIN_DIR/$item" ] || exit 44
+k=; IFS= read -r k < "$KEYCHAIN_DIR/$item"; printf '%s\\n' "$k"
+"""
+VIBE = "FEATURE_SESSIONS=1\nMISTRAL_VIBE_ACCOUNTS=work perso\nMISTRAL_VIBE_STORED_ACCOUNT=perso\n"
+VIBE_ITEMS = {"ai-toolkit-mistral-vibe-work": "key-of-work", "ai-toolkit-mistral-vibe-perso": "key-of-perso"}
+
+
+@pytest.fixture
+def agents(tmp_path, stubs, link_script):
+    """The second provider on this machine: `vibe` and `security` stubs, a Keychain directory, and a HOME with ~/.vibe and the config directory of the account `work`. Returns the env of a launch."""
+    link_script(tmp_path / "stubs/bin/vibe", STUB)
+    link_script(tmp_path / "stubs/bin/security", SECURITY)
+    for d in ("home/.vibe", "home/.vibe-work", "keychain"):
+        (tmp_path / d).mkdir(parents=True)
+    for name in ("config.toml", ".env"):
+        (tmp_path / "home/.vibe" / name).write_text("x\n")
+    for item, key in VIBE_ITEMS.items():
+        (tmp_path / "keychain" / item).write_text(key + "\n")
+    return {"HOME": tmp_path / "home", "KEYCHAIN_DIR": tmp_path / "keychain"}
+
+
+def files_holding(tmp_path, text):
+    """Every file under the test's directory that holds `text`, outside the fake Keychain and the stubs' own recordings."""
+    return [p for p in tmp_path.rglob("*") if p.is_file() and p.relative_to(tmp_path).parts[0] not in ("keychain", "stubs") and text.encode() in p.read_bytes()]
+
+
+ONE_ITEM = "FEATURE_SESSIONS=1\nMISTRAL_VIBE_ACCOUNTS=work\nPROVIDER_MISTRAL_VIBE_KEYCHAIN=MY_ITEM\n"
+
+
+@pytest.mark.parametrize("local,args,account,key", [
+    (VIBE, [], "work", "key-of-work"),   # no --account (what Orca runs): the first listed one
+    (VIBE, ["--account=perso"], "perso", "key-of-perso"),   # the stored account: the CLI's own directory, its own key
+    (ONE_ITEM, ["--account", "work"], "work", "key-of-mine"),   # one listed account may name an existing item
+], ids=["default", "stored", "one-item"])
+def test_a_second_provider_account_runs_on_its_own_directory_and_keychain_key_alone(run, stubs, repo, tmp_path, agents, local, args, account, key):
+    declaring(repo, local)
+    (tmp_path / "keychain/MY_ITEM").write_text("key-of-mine\n")
+    home = agents["HOME"]
+    inherited = {**dict.fromkeys(PICK_THE_ACCOUNT, "zz-probe-9"), "MISTRAL_API_KEY": "zz-probe-9", "VIBE_HOME": "/zz-probe-9", "VIBE_PROVIDERS": "zz-probe-9", "AI_TOOLKIT_DIR": "/zz-probe-9"}
+    r = run([AGENT, "mistral-vibe", *args, "--agent", "auto-approve"], cwd=repo.root, **inherited, **agents)
+    assert r.returncode == 0 and stubs.calls("vibe") == [["--agent", "auto-approve"]], r.stderr
+    got = stubs.env("vibe") + "\n"
+    assert f"MISTRAL_API_KEY={key}\n" in got and "zz-probe-9" not in got
+    assert (f"VIBE_HOME={home}/.vibe-work\n" in got) == (account == "work") == ("VIBE_HOME=" in got)
+    assert (home / ".vibe-work/config.toml").is_symlink() == (account == "work") and not (home / ".vibe-work/.env").exists()   # a .env may hold a key: never shared
+    assert "key-of" not in r.stdout + r.stderr and files_holding(tmp_path, "key-of") == []
+
+
+@pytest.mark.parametrize("where,local,args,why", [
+    ("main", VIBE, ["--account", "other"], "not listed"),
+    ("main", VIBE.replace("work perso", "Work"), [], "not an account name"),
+    ("main", VIBE.replace("work perso", "work gone"), ["--account", "gone"], "config directory"),   # no ~/.vibe-gone: no other directory is used
+    ("main", VIBE + "PROVIDER_MISTRAL_VIBE_KEYCHAIN=absent-{account}\n", [], "Keychain item 'absent-work'"),
+    ("main", VIBE + "PROVIDER_MISTRAL_VIBE_KEYCHAIN=empty-{account}\n", [], "Keychain item 'empty-work'"),
+    ("main", VIBE + "PROVIDER_MISTRAL_VIBE_KEYCHAIN=ai-toolkit-mistral-vibe-work\n", [], "{account}"),   # two accounts never share one key
+    ("main", VIBE, ["-p", "x", "--max-price", "1"], "--max-turns"),   # a cap that never fires here is refused, naming those that do
+    ("main", VIBE, ["--max-price=1"], "--max-turns"),
+    ("main", "MISTRAL_VIBE_ACCOUNTS=work\n", [], "FEATURE_SESSIONS"),   # no toolkit guard: only a project that declares feature sessions
+    ("spoke", VIBE, [], "spoke worktree"),
+    ("linked", VIBE, [], "linked worktree"),
+    ("unsynced", VIBE, ["--account", "work"], "not listed"),
+], ids=["unlisted", "malformed", "no-directory", "no-item", "empty-item", "shared-item", "price-cap", "price-cap-equals", "no-opt-in", "spoke", "linked", "unsynced"])
+def test_the_generic_launcher_refuses_and_never_substitutes_an_account(run, stubs, repo, tmp_path, agents, where, local, args, why):
+    if where != "unsynced":
+        declaring(repo, local)
+    (tmp_path / "keychain/empty-work").write_text("")
+    cwd = {"main": lambda: repo.root, "spoke": lambda: in_spoke(repo), "linked": lambda: repo.wt("w"), "unsynced": lambda: repo.wt("w")}[where]()
+    r = run([AGENT, "mistral-vibe", *args], cwd=cwd, MISTRAL_API_KEY="zz-probe-9", **agents)
+    assert r.returncode != 0 and why in r.stderr and stubs.calls("vibe") == [], r.stderr
+    assert "key-of" not in r.stdout + r.stderr and not (agents["HOME"] / ".vibe-work/config.toml").exists()   # refused before anything is written
+
+
+@pytest.mark.parametrize("project", ["unsynced", "synced-without-a-list"])
+def test_without_an_account_list_the_generic_launcher_leaves_the_environment_alone(run, stubs, repo, agents, project):
+    if project != "unsynced":
+        declaring(repo)
+    r = run([AGENT, "mistral-vibe", "-p"], cwd=repo.root, MISTRAL_API_KEY="zz-own-key", VIBE_HOME="/zz-own", **agents)
+    got = stubs.env("vibe") + "\n"
+    assert r.returncode == 0 and stubs.calls("vibe") == [["-p"]] and "MISTRAL_API_KEY=zz-own-key\n" in got and "VIBE_HOME=/zz-own\n" in got, r.stderr
+
+
+def test_an_unknown_agent_is_refused(run, repo, agents):
+    r = run([AGENT, "nope"], cwd=repo.root, **agents)
+    assert r.returncode != 0 and "unknown agent" in r.stderr
+
+
+def test_a_provider_defined_in_the_local_env_alone_needs_no_code(run, stubs, repo, tmp_path, agents, link_script):
+    link_script(tmp_path / "stubs/bin/acme", STUB)
+    (agents["HOME"] / ".acme-b").mkdir()
+    (tmp_path / "keychain/acme-b").write_text("key-of-acme\n")
+    tk = declaring(repo, "FEATURE_SESSIONS=1\nACME_ACCOUNTS=a b\nPROVIDER_ACME_CLI=acme\nPROVIDER_ACME_HOME_VAR=ACME_HOME\nPROVIDER_ACME_BASE=.acme\n"
+                         "PROVIDER_ACME_KEY_VAR=ACME_KEY\nPROVIDER_ACME_KEYCHAIN=acme-{account}\nPROVIDER_ACME_SCRUB=\"ACME_KEY ACME_*\"\n")
+    r = run([AGENT, "acme", "--account", "b"], cwd=repo.root, MISTRAL_API_KEY="zz-probe-9", ACME_URL="zz-probe-9", **agents)
+    got = stubs.env("acme") + "\n"
+    assert r.returncode == 0 and f"ACME_HOME={agents['HOME']}/.acme-b\n" in got and "ACME_KEY=key-of-acme\n" in got and "zz-probe-9" not in got, r.stderr
+    (tk / "ai-toolkit.local.env").write_text((tk / "ai-toolkit.local.env").read_text() + "CLAUDE_ACCOUNTS=max\n")
+    assert run([SPOKE], cwd=repo.root, ACME_KEY="zz-probe-9", **agents).returncode == 0 and "zz-probe-9" not in stubs.env("claude")   # its variables are dropped from a Claude account too
+
+
+def test_a_claude_account_drops_every_other_providers_variables_and_needs_its_own_descriptor(run, stubs, repo, tmp_path):
+    synced(repo)
+    env = accounts(tmp_path, "max client")
+    other = {"MISTRAL_API_KEY": "zz-probe-9", "VIBE_HOME": "zz-probe-9", "VIBE_PROVIDERS": "zz-probe-9"}
+    assert run([SPOKE, "--account", "client"], cwd=repo.root, **other, **env).returncode == 0 and "zz-probe-9" not in stubs.env("claude")
+    assert run([SPOKE], cwd=repo.root, CLAUDE_ACCOUNTS="", **other, **env).returncode == 0 and "MISTRAL_API_KEY=zz-probe-9\n" in stubs.env("claude")   # no list: as before
+    (tmp_path / "none.env").write_text("")
+    r = run([SPOKE], cwd=repo.root, AI_TOOLKIT_ENV=tmp_path / "none.env", **env)
+    assert r.returncode != 0 and "PROVIDER_CLAUDE_" in r.stderr and len(stubs.calls("claude")) == 2   # never a session whose scrub list is empty
+
+
+def test_the_generic_launcher_hands_an_agent_with_its_own_launcher_to_it(run, stubs, repo, tmp_path):
+    tk = synced(repo)
+    env = accounts(tmp_path, "max client")
+    r = run([AGENT, "claude", "--account", "client", "-p"], cwd=repo.root, **env)
+    argv = stubs.calls("claude")[0]
+    assert r.returncode == 0 and argv[:2] == ["--settings", COORD_SETTINGS(tk)] and argv[-1] == "-p", r.stderr   # the guards ride along
+    assert f"CLAUDE_CONFIG_DIR={env['HOME']}/.claude-client\n" in stubs.env("claude")

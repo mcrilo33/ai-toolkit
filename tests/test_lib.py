@@ -124,3 +124,15 @@ def test_free_account_keeps_a_record_up_to_a_week_ahead_and_drops_one_beyond(run
 def test_an_account_name_is_lower_case_digits_and_dash_and_listed_only_as_a_whole_entry(run, name, listing, valid, listed):
     r = lib(run, 'v=0; l=0; valid_account "$N" || v=$?; account_listed "$N" || l=$?; echo "$v $l"', N=name, CLAUDE_ACCOUNTS=listing)
     assert r.stdout.split() == [str(int(not valid)), str(int(not listed))], r.stderr
+
+
+def test_scrub_identities_drops_every_providers_variables_and_only_the_other_providers_routes(run):
+    code = 'scrub_identities a-b; echo "${AK-x} ${AR-x} ${CK-x} ${C_ONE-x} ${C_TWO-x} ${CR-x} ${KEEP-x}"'
+    r = lib(run, code, PROVIDER_A_B_SCRUB="AK", PROVIDER_A_B_ROUTE="AR", PROVIDER_C_SCRUB="CK C_*", PROVIDER_C_ROUTE="CR", AK=1, AR=1, CK=1, C_ONE=1, C_TWO=1, CR=1, KEEP=1)
+    assert r.stdout.split() == ["x", "1", "x", "x", "x", "x", "1"], r.stderr   # a-b's own route stays: its launcher decides about it
+
+
+def test_the_account_helpers_read_the_list_they_are_given_instead_of_the_claude_one(run):
+    code = 'first_account "x y"; echo; account_listed y "x y" && echo listed; account_listed max "" || echo none; multi_account "x" || echo one'
+    r = lib(run, code, CLAUDE_ACCOUNTS="max client")
+    assert r.stdout.split() == ["x", "listed", "none", "one"], r.stderr
