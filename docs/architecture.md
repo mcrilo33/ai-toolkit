@@ -20,6 +20,7 @@ git, and GitHub labels. The only files ai-toolkit keeps are the human-reply spoo
 ```text
 scripts/   lib.sh dispatch.sh land.sh review.sh answer.sh coordinator.sh reply.sh setup.sh archive.sh sync.sh install.sh otel.sh cutover.sh
 bin/claude-spoke           launcher: the project's guards (--settings .ai-toolkit/claude-settings.json), OTel env (spoke_run_id in a spoke, role=coordinator in any other synced session, role=feature in a feature session, below), a Claude account (`--account`, below), then exec claude (plain claude in an unsynced project)
+bin/agent-spoke            launcher for any other agent: `agent-spoke <agent-id>`, one of the project's accounts for it, no toolkit guards (below); hands claude to claude-spoke
 hooks/claude/              push-guard.sh danger-guard.sh judge.sh secrets-scan.sh permission-relay.sh (synced to .ai-toolkit/hooks/claude/, registered by settings/claude/settings.json; judge.sh is danger-guard's second stage)
 hooks/git/                 commit-msg (conventional type + #N anchor; only a test: commit may change a test file, rechecked by land.sh), pre-commit (no commit on the base branch in the main checkout)
 langfuse/                  otelcol.yaml compose.yaml (collector only; dashboards and scores are a later batch)
@@ -48,6 +49,44 @@ it, so claude never sees it). Nothing declared means cycle.
 The launcher refuses a declared launch, starting nothing, in a worktree holding `.ai-toolkit/spoke-run-id`, in any linked worktree (or where git cannot tell), and in a project
 that did not opt in; `GIT_DIR` and its siblings are ignored for these checks. A cycle launch therefore cannot turn into a feature one. In an unsynced project the argument is
 dropped and claude starts plain. As before, a `claude` a session starts itself is only as guarded as that launch.
+
+## Accounts per agent provider
+
+An **account** is the same set of parts on every agent: the agent (its Orca id), a variable that selects its config directory, a credential, a login check, the variables that would say whose login is used, and the project's allow-list.
+What differs is data, the agent's **descriptor**: the `PROVIDER_<ID>_*` keys of `settings/ai-toolkit.env` (each field is described there), applied by `use_account` in `scripts/lib.sh`, the one place that selects an account.
+A further agent is a further descriptor, in that file or in a project's `ai-toolkit.local.env`, with no code; a credential or login check the fields cannot express is a change to `use_account`.
+
+| | `claude` | `mistral-vibe` |
+|---|---|---|
+| Launcher | `bin/claude-spoke` (guards, below) | `bin/agent-spoke mistral-vibe` |
+| Allow-list | `CLAUDE_ACCOUNTS` | `MISTRAL_VIBE_ACCOUNTS` |
+| Account directory | `~/.claude-<name>` (`CLAUDE_CONFIG_DIR`) | `~/.vibe-<name>` (`VIBE_HOME`) |
+| Stored account (the CLI's own directory) | `max`, or `CLAUDE_STORED_ACCOUNT` | none unless `MISTRAL_VIBE_STORED_ACCOUNT` names one |
+| Credential | the login held in the directory | `MISTRAL_API_KEY`, read from the Keychain item `ai-toolkit-mistral-vibe-<name>` at launch |
+| Linked from the CLI's own directory | settings, memory, skills and the rest of `PROVIDER_CLAUDE_SHARE` | `config.toml`, `agents`, `skills`, `prompts`; never `.env` |
+| Budget caps | none added | `--max-turns`, `--max-tokens`, `--time-limit`; `--max-price` is refused (below) |
+
+On every agent: the lists live in `.ai-toolkit/ai-toolkit.local.env` (per machine); the first entry is the default and `--account <name>` picks another listed one; an unlisted or malformed name, a missing directory or login, and a missing or empty Keychain item are refused, and no other account is used instead.
+A launch that selects an account first drops **every** agent's identity variables (`SCRUB`; a trailing `*` is a prefix, matched in any case) and where the other agents' traffic goes (`ROUTE`), so a Claude session never inherits a Mistral key and the other way round. A Claude session of a project that lists accounts, workers included, therefore loses an inherited `MISTRAL_API_KEY` and `VIBE_*`. A project with no list keeps its environment as it is.
+Descriptor keys follow the usual precedence (caller env > local env > shipped), the scrub lists included.
+
+**Adding a Vibe account.** The directory holds that account's own files; the key goes in the Keychain and nowhere else:
+
+```bash
+mkdir ~/.vibe-work
+security add-generic-password -a "$USER" -s ai-toolkit-mistral-vibe-work -w   # prompts for the key
+```
+
+Then `MISTRAL_VIBE_ACCOUNTS=work` and `FEATURE_SESSIONS=1` in the project's local env. With one listed account, `PROVIDER_MISTRAL_VIBE_KEYCHAIN` may name an existing item; with two or more it must contain `{account}`, so two accounts never share a key.
+
+**Launching.** Orca's command for the agent (Settings > Agents) is `<toolkit>/bin/agent-spoke mistral-vibe` (`install.sh` prints it). Orca passes no `--account` (1.4.282 takes no extra agent arguments for Vibe, and only `--model`, `--effort` and `--add-dir` for Claude), so a chat, an `orca agent launch --agent mistral-vibe` or an automation takes the **first listed** account: the list order is the switch.
+An automation changes agent with `orca automations edit <id> --provider mistral-vibe --extra-agent-args=` (a bot automation: `--agent`; Claude's extra arguments are cleared). Orca refuses `--model` for Vibe: its model is the one in `config.toml`.
+On a command line or in a script: `<toolkit>/bin/agent-spoke mistral-vibe --account work -p "..." --max-turns 10`.
+A price cap fires only when the account's `config.toml` has real token prices (at 0 every run costs 0.0), so `--max-price` is refused until a machine empties `PROVIDER_MISTRAL_VIBE_NOCAP`.
+
+**No guards outside Claude.** The toolkit's hooks are Claude's, Vibe has no lifecycle hooks, and Orca starts it with `--agent auto-approve` by default: every tool runs unprompted. So in a synced project `agent-spoke` starts such an agent only as a feature session (`FEATURE_SESSIONS=1`, main checkout; a spoke or linked worktree is refused), and in an unsynced one it is the plain CLI. The cycle (dispatch, workers, review, land) stays on Claude.
+
+**A key in the environment is exposed to that session.** Any process of the user can read it (`ps eww`), every command the agent runs inherits it, and one that prints the environment writes it into the agent's session log. #556 dropped Claude tokens for this reason; for Vibe it is accepted because its own keyring does not open in a headless run.
 
 ## Lifecycle of one issue
 
@@ -79,7 +118,7 @@ A script that still reads a worker-controlled source, or a worker that can still
 9. **Rounds.** A rejected review (max 2 rounds), red CI or a merge conflict (1 round) goes back to the worker as a fresh dispatch whose spec starts with
    `address:`. Still failing, a timeout, a `failed` completion or an escalation: label `blocked` + comment + the Orca surface (worktree comment), the worker is released,
    the **worktree is kept** for the human.
-   **Account failover (#556).** A project lists the Claude accounts it may use, in order, in `CLAUDE_ACCOUNTS` (`.ai-toolkit/ai-toolkit.local.env`, per machine); the first is the default. `bin/claude-spoke` is the one place that picks:
+   **Account failover (#556).** Only Claude, the cycle's agent, fails over (Accounts per agent provider, above). A project lists the Claude accounts it may use, in order, in `CLAUDE_ACCOUNTS`; the first is the default. `bin/claude-spoke` picks:
    `--account <name>` (the loop names it on a worker's launch line), else the first entry. An account is the stored login (`CLAUDE_STORED_ACCOUNT`, default `max`: nothing is exported) or a config-directory account, a full login in `~/.claude-<name>` selected with `CLAUDE_CONFIG_DIR`;
    it shares `settings.json`, `CLAUDE.md`, skills, agents, commands, hooks, plugins and projects with `~/.claude` by link (never replacing a file of its own), keeps its own login, organisation policy files and trust state, and gets the user-scope MCP servers of `~/.claude.json` through a mode-0600 `aitk-user-mcp.json` in non-worker sessions.
    A listed name that is neither is refused, never replaced by another account: a client's account serves only the projects that list it. **The launcher handles no token**: it unsets an inherited `CLAUDE_CODE_OAUTH_TOKEN` and every other variable that would decide whose login Claude uses (a token in claude's own environment is readable by any process of the user with `ps eww`, so the token kind was dropped).
