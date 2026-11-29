@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One-time machine setup: checks the prerequisites and prints what Orca needs to launch the OTel
-# shim. It installs no PATH shim and never writes Orca's settings (that needs the user's OK).
+# shim and the account launcher of any other agent. It installs no PATH shim and never writes Orca's settings (that needs the user's OK).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # shellcheck source=lib.sh
@@ -17,7 +17,7 @@ cur="$(orca --version | grep -Eo '[0-9]+(\.[0-9]+)+' | head -1)"
   || die "orca $cur is older than $ORCA_MIN_VERSION"
 grep -qE 'TERM_PROGRAM.*Orca|ORCA_PANE_KEY' "$HOME/.zshrc" 2> /dev/null \
   || warn "$HOME/.zshrc does not skip tmux autostart in Orca terminals; Orca cannot see agents inside tmux"
-chmod +x "$here/bin/claude-spoke" "$here"/scripts/*.sh
+chmod +x "$here/bin/claude-spoke" "$here/bin/agent-spoke" "$here"/scripts/*.sh
 # Native git hooks (commit-msg, pre-commit): wired on ONE repo, the target (argument, default: the repo this runs in),
 # never globally. Linked worktrees share the repo config. The hooks come from the target's own synced copy.
 if root="$(git -C "${1:-.}" rev-parse --show-toplevel 2> /dev/null)"; then
@@ -39,3 +39,11 @@ else
 fi
 echo "ok. Dispatch launches spokes through $here/bin/claude-spoke (terminal create --command)."
 echo "For every session of your own to have the toolkit guards (a synced project's hooks), set Orca > Settings > Agents > Claude command = $here/bin/claude-spoke: one path for all projects, plain claude in an unsynced one. A session not started through it has no guards."
+# Any other agent (a descriptor with no launcher of its own, ai-toolkit.env) reaches a project's accounts through the generic launcher.
+for v in $(compgen -v PROVIDER_); do
+  case "$v" in *_CLI) ;; *) continue ;; esac
+  id="${v#PROVIDER_}"; id="$(printf '%s' "${id%_CLI}" | tr 'A-Z_' 'a-z-')"
+  [ -z "$(provider_field "$id" LAUNCHER)" ] || continue
+  echo "To run $id on a project's account: Orca > Settings > Agents > $id command = $here/bin/agent-spoke $id (accounts: $(agent_key "$id")_ACCOUNTS in .ai-toolkit/ai-toolkit.local.env, with FEATURE_SESSIONS=1). Such a session has no toolkit guards."
+done
+echo "Orca passes no --account: a session it starts (a chat, or an automation switched with orca automations edit <id> --provider <agent> --extra-agent-args=) takes the first listed account; --account <name> picks another on a command line."
