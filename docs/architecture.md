@@ -33,8 +33,8 @@ orca.yaml                  Orca hooks of THIS repo (setup/archive); a synced tar
 ## Two natures of session
 
 A **cycle** session is a coordinator or hub, a spoke, a review or a land: it gets the whole framework. A **feature** session is a host project's own automation or chat doing
-product work. The toolkit provides the mechanism and the host declares which launches are which: `FEATURE_SESSIONS=1` in `.ai-toolkit/ai-toolkit.local.env` opts the project in,
-and each feature launch adds `--add-dir ai-toolkit-feature` to Claude's arguments (in Orca, the automation's extra agent arguments, which accept `--add-dir`; the launcher removes
+product work. The toolkit provides the mechanism and the host declares which launches are which: `FEATURE_SESSIONS=1` in `.ai-toolkit/ai-toolkit.local.env` opts the project in
+(as for every key, a value in the caller's environment wins over the file; the refusals below never depend on it), and each feature launch adds `--add-dir ai-toolkit-feature` to Claude's arguments (in Orca, the automation's extra agent arguments, which accept `--add-dir`; the launcher removes
 it, so claude never sees it). Nothing declared means cycle.
 
 | | Cycle | Feature |
