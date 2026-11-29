@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Claude Code launcher. In a project synced by ai-toolkit it passes the toolkit's guards (--settings, below). In a spoke worktree (.ai-toolkit/spoke-run-id,
 # written by setup.sh) it also limits MCP to the toolkit's list (.ai-toolkit/mcp.json), then execs the real claude. In a synced project it exports Claude's native OTel to the collector:
-# a worker with a spoke_run_id resource attribute, any other session (the coordinator or hub session on the main checkout) with role=coordinator and no run id or issue; a headless claude -p it spawns inherits the tag.
+# a worker with a spoke_run_id resource attribute, any other session (the coordinator or hub session on the main checkout) with role=coordinator and no run id or issue (a feature session, below, with role=feature); a headless claude -p it spawns inherits the tag.
 # Privacy: with the OTEL_LOG_* opt-ins below, the raw JSONL the collector keeps (AITK_OTEL_RAW_DIR, 1.1 GB / 30 days) holds prompts and tool output in plaintext,
 # a coordinator's too, which include the human's own messages. Remote Control is split the same way as the notifications: off for a worker, on for the coordinator. In an unsynced project it is a plain claude, so it is safe to point Orca's agentCmdOverrides.claude at it.
 # AI_TOOLKIT_OTEL=0 opts out of the OTel. No auth header on the OTel exporter.
+# Feature sessions (#579): a host's own automation or chat doing product work, as opposed to a cycle session (coordinator, spoke, review, land). A launch declares itself with --add-dir ai-toolkit-feature (a form Orca's per-automation arguments accept),
+# in a project that opted in (FEATURE_SESSIONS=1). It keeps the PreToolUse guards, does not load CYCLE_RULES, gets no Remote Control or notification value and is tagged role=feature. A spoke or linked worktree is refused. Nothing declared = everything above.
 # Claude account (#556): the project's CLAUDE_ACCOUNTS (per machine, ai-toolkit.local.env) lists the accounts it may use, the first being the default; --account <name> picks another listed one (the loop names it on a worker's launch line).
 # An account is the stored login of ~/.claude (CLAUDE_STORED_ACCOUNT, default max: nothing is exported) or a config-directory account: a full login in ~/.claude-<name>, selected with CLAUDE_CONFIG_DIR and sharing the user's settings, skills and memory by symlink.
 # A listed name that is neither is refused, never replaced by another account. The launcher handles no token: an inherited CLAUDE_CODE_OAUTH_TOKEN (and every other variable that would decide whose login Claude uses) is unset, so the chosen account is the one used.
@@ -14,33 +16,45 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # shellcheck source=../scripts/lib.sh
 . "$here/../scripts/lib.sh"
+CYCLE_RULES="agent-orchestration operational-gotchas"   # the shared/rules only the cycle needs: a feature session does not load them
 
 real="${CLAUDE_REAL:-$(command -v claude || true)}"   # the real binary: this script is not named `claude`
 [ -n "$real" ] || die "no claude found on PATH"
 [ ! "$real" -ef "${BASH_SOURCE[0]}" ] || die "claude resolves to this script: set CLAUDE_REAL"
 
-top="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
-# The toolkit's guards: the hook registrations of the project this session starts in (a worker's worktree resolves to its main checkout through the common git dir),
-# passed with --settings, so the project's own settings cannot replace or switch them off. Orca's Claude command is one path for every project: an unsynced project
-# gets plain claude; a worker with no file is refused, never started without guards. A second --settings would silently drop the first (the last wins): refused too.
-tk="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir 2> /dev/null || echo "$top/.git")")/.ai-toolkit"
-kept=(); account=""; named=""   # drop the sentinel (the saved Claude arguments are global, the guard file is per project) and --account (the launcher's own): the checks below see only what is left
+kept=(); account=""; named=""; feature=""   # drop the sentinels (Orca's arguments are global or per automation, the guard file is per project) and --account (the launcher's own): the checks below see only what is left
 while [ $# -gt 0 ]; do
   if [ "$1" = --settings=ai-toolkit ]; then shift; elif [ "$1" = --settings ] && [ "${2:-}" = ai-toolkit ]; then shift 2
+  elif [ "$1" = --add-dir=ai-toolkit-feature ]; then feature=1; shift; elif [ "$1" = --add-dir ] && [ "${2:-}" = ai-toolkit-feature ]; then feature=1; shift 2
   elif [ "$1" = --account ]; then [ $# -ge 2 ] || die "--account needs a name"; account="$2"; named=1; shift 2
   elif [[ $1 == --account=* ]]; then account="${1#--account=}"; named=1; shift
   else kept+=("$1"); shift; fi
 done
 set -- ${kept[@]+"${kept[@]}"}
+[ -z "$feature" ] || unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_CEILING_DIRECTORIES   # which checkout a feature launch is in comes from where it starts, never from the caller's environment
+top="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+# The toolkit's guards: the hook registrations of the project this session starts in (a worker's worktree resolves to its main checkout through the common git dir),
+# passed with --settings, so the project's own settings cannot replace or switch them off. Orca's Claude command is one path for every project: an unsynced project
+# gets plain claude; a worker with no file is refused, never started without guards. A second --settings would silently drop the first (the last wins): refused too.
+tk="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir 2> /dev/null || echo "$top/.git")")/.ai-toolkit"
+synced=""; if [ -s "$top/.ai-toolkit/spoke-run-id" ] || [ -f "$tk/claude-settings.json" ]; then synced=1; load_env; fi   # a worker, or any other session in a synced project: the coordinator or hub, or a declared feature session
 if [ -f "$tk/claude-settings.json" ]; then
   jq -e '.disableAllHooks == false and ((.hooks.PreToolUse // []) | length) > 0' "$tk/claude-settings.json" > /dev/null 2>&1 \
     || die "$tk/claude-settings.json is unreadable or does not register the guards (disableAllHooks false, PreToolUse hooks): sync ai-toolkit again, never a session without them"
   for a in "$@"; do case "$a" in --settings | --settings=*) die "the launcher owns --settings (the toolkit's guards): do not pass one" ;; esac; done
+  if [ -n "$feature" ]; then
+    [ ! -e "$top/.ai-toolkit/spoke-run-id" ] || die "no feature session in a spoke worktree ($top has .ai-toolkit/spoke-run-id): a cycle session keeps the toolkit's rules and guards"
+    [ "$(git rev-parse --path-format=absolute --git-dir 2> /dev/null)" = "$(git rev-parse --path-format=absolute --git-common-dir 2> /dev/null || echo unknown)" ] \
+      || die "no feature session in a linked worktree, or where git cannot tell ($top): a cycle session keeps the toolkit's rules and guards"
+    [ "${FEATURE_SESSIONS:-}" = 1 ] || die "this project declares no feature session: set FEATURE_SESSIONS=1 in $tk/ai-toolkit.local.env, or drop --add-dir ai-toolkit-feature"
+  fi
   AI_TOOLKIT_DIR="$(cd "$tk" && pwd -P)"; export AI_TOOLKIT_DIR   # the hooks run from here, and /coordinate reads it to know its session has the guards
   s="$AI_TOOLKIT_DIR/claude-settings.json"
   # the same file goes inline (--settings takes a file or JSON), one Remote Control value per role. A worker pins it off (even when the user's own settings turn it on) and has Claude's own notifications off,
-  # since only the coordinator alerts the human. Any other session in a synced project (the coordinator or hub) turns it on so its PushNotification reaches the phone (repo settings cannot enable it, inline ones can)
-  if [ -s "$top/.ai-toolkit/spoke-run-id" ]; then s="$(jq -c '. + {preferredNotifChannel: "notifications_disabled", remoteControlAtStartup: false}' "$s")"
+  # since only the coordinator alerts the human. The coordinator or hub turns it on so its PushNotification reaches the phone (repo settings cannot enable it, inline ones can). A feature session is the human's own: no value,
+  # and only the PreToolUse guards; claudeMdExcludes takes the cycle rules out of this one session (Claude Code adds it to the project's own list)
+  if [ -n "$feature" ]; then s="$(jq -c --arg r "$CYCLE_RULES" '.hooks |= {PreToolUse} | . + {claudeMdExcludes: [$r | split(" ")[] | "**/.claude/rules/ai-toolkit/\(.).md"]}' "$s")"
+  elif [ -s "$top/.ai-toolkit/spoke-run-id" ]; then s="$(jq -c '. + {preferredNotifChannel: "notifications_disabled", remoteControlAtStartup: false}' "$s")"
   else s="$(jq -c '. + {remoteControlAtStartup: true}' "$s")"; fi
   set -- --settings "$s" "$@"
 elif [ -s "$top/.ai-toolkit/spoke-run-id" ]; then die "no $tk/claude-settings.json: sync ai-toolkit into the main checkout, a worker never starts without its guards"
@@ -57,7 +71,6 @@ if [ -s "$top/.ai-toolkit/spoke-run-id" ]; then   # a worker has only the server
   done
   set -- --strict-mcp-config "${mcp[@]}" --no-chrome "$@"
 fi
-synced=""; if [ -s "$top/.ai-toolkit/spoke-run-id" ] || [ -f "$tk/claude-settings.json" ]; then synced=1; load_env; fi   # a worker, or a session in a synced project that is not one: a coordinator or hub session by construction
 tag=""; cfg=""
 if [ -n "$synced" ] && { [ -n "${CLAUDE_ACCOUNTS:-}" ] || [ -n "$named" ]; }; then
   [ -n "$named" ] || account="$(first_account)"
@@ -97,6 +110,7 @@ if [ "${AI_TOOLKIT_OTEL:-1}" = 1 ] && [ -n "$synced" ]; then
   if [ -s "$top/.ai-toolkit/spoke-run-id" ]; then
     who="spoke_run_id=$(cat "$top/.ai-toolkit/spoke-run-id")"
     issue="$(sed -nE '1s/^# #([0-9]+)( .*)?$/\1/p' "$top/.ai-toolkit/task.md" 2> /dev/null || true)"   # a telemetry label only: no file, or a first line that is not "# #<n> ...", leaves it out
+  elif [ -n "$feature" ]; then who="role=feature"; issue=""
   else who="role=coordinator"; issue=""; fi
   tv="$(head -c 64 "$tk/toolkit-version" 2> /dev/null || true)"   # data in the target: only a whole-content hex sha (+ -dirty) goes into the attribute list, never a "," or "="
   [[ "$tv" =~ ^[0-9a-f]{7,40}(-dirty)?$ ]] || tv=""

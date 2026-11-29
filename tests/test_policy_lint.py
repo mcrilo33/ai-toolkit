@@ -10,6 +10,7 @@ SHARED = ROOT / "shared"
 CHECKS_TIMEOUT_CAP = 8  # minutes: a deliberate ceiling on suite duration; raising it is a reviewed decision (8 reviewed 2026-11-24, temporary until the suite fits 5 again)
 ALWAYS_ON = {"security", "agent-orchestration", "scientific-integrity"}  # top-level rules without paths:
 GUIDELINES = "guidelines"  # synced to .claude/rules/ai-toolkit/ like the others, always on
+CYCLE_ONLY = {"agent-orchestration", "operational-gotchas"}  # bin/claude-spoke keeps these out of a feature session; every other rule is universal
 MODELS = {"claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5-20251001"}
 EFFORTS = {"low", "medium", "high", "xhigh", "max"}
 EDIT_TOOLS = {"Edit", "Write", "NotebookEdit"}
@@ -167,6 +168,13 @@ def test_guidelines_ask_every_human_decision_in_a_card_and_route_workers_to_orch
     body = (SHARED / "rules" / "guidelines.md").read_text()
     assert all(s in body for s in ("AskUserQuestion", "(Recommended)", "orca orchestration ask"))
     assert "2\u20135 items" not in body
+
+
+def test_the_launcher_excludes_exactly_the_cycle_only_rules_from_a_feature_session():
+    listed = re.search(r'^CYCLE_RULES="([^"]*)"', (ROOT / "bin" / "claude-spoke").read_text(), re.M)
+    assert listed and set(listed[1].split()) == CYCLE_ONLY
+    assert all((SHARED / "rules" / f"{n}.md").is_file() for n in CYCLE_ONLY), "a renamed rule would load again in every feature session"
+    assert not CYCLE_ONLY & {"security", "scientific-integrity", GUIDELINES}
 
 
 def test_hub_asks_its_next_move_in_a_card():

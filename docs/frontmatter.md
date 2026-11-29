@@ -16,7 +16,8 @@ The frontmatter lives in each source file under `shared/`; `scripts/sync.sh` cop
 
 - `description` is mandatory, one double-quoted line, no inner double quote or backslash, at most 1024 characters.
 - **Rule loading.** Claude Code loads every `.claude/rules/**/*.md` (subfolders included) that has no `paths:`, and the others only when a matching file is open. Always-on rules are exactly
-  `security`, `agent-orchestration`, `scientific-integrity`; every other top-level rule carries `paths:` (a YAML list of globs). `alwaysApply`, `applyTo` and `globs`
+  `security`, `agent-orchestration`, `scientific-integrity`; every other top-level rule carries `paths:` (a YAML list of globs). A feature session (architecture.md, Two natures of session) does not load the
+  cycle-only rules, `agent-orchestration` and `operational-gotchas` (`CYCLE_RULES` in `bin/claude-spoke`); every other rule is universal. `alwaysApply`, `applyTo` and `globs`
   (Cursor/Copilot syntax) do not exist any more. Policy an agent must read on demand (workflow, planning-hub, afk-answering, issue-hygiene, bug-triage) goes in `on-demand/`
   and is referenced by path from the skills that need it.
 - **Agents.** `model` is one of `claude-fable-5-1`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-4-5-20251001` (never a `[1m]` variant); `effort` is

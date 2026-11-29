@@ -19,7 +19,7 @@ git, and GitHub labels. The only files ai-toolkit keeps are the human-reply spoo
 
 ```text
 scripts/   lib.sh dispatch.sh land.sh review.sh answer.sh coordinator.sh reply.sh setup.sh archive.sh sync.sh install.sh otel.sh cutover.sh
-bin/claude-spoke           launcher: the project's guards (--settings .ai-toolkit/claude-settings.json), OTel env (spoke_run_id in a spoke, role=coordinator in any other synced session), a Claude account (`--account`, below), then exec claude (plain claude in an unsynced project)
+bin/claude-spoke           launcher: the project's guards (--settings .ai-toolkit/claude-settings.json), OTel env (spoke_run_id in a spoke, role=coordinator in any other synced session, role=feature in a feature session, below), a Claude account (`--account`, below), then exec claude (plain claude in an unsynced project)
 hooks/claude/              push-guard.sh danger-guard.sh judge.sh secrets-scan.sh permission-relay.sh (synced to .ai-toolkit/hooks/claude/, registered by settings/claude/settings.json; judge.sh is danger-guard's second stage)
 hooks/git/                 commit-msg (conventional type + #N anchor; only a test: commit may change a test file, rechecked by land.sh), pre-commit (no commit on the base branch in the main checkout)
 langfuse/                  otelcol.yaml compose.yaml (collector only; dashboards and scores are a later batch)
@@ -29,6 +29,25 @@ e2e/                       spoke-scenario.sh (local scratch repo, stubbed gh), g
 tests/                     pytest -n auto tests: PATH stubs for orca/gh/claude, tmp git repos, no real network
 orca.yaml                  Orca hooks of THIS repo (setup/archive); a synced target gets a generated one
 ```
+
+## Two natures of session
+
+A **cycle** session is a coordinator or hub, a spoke, a review or a land: it gets the whole framework. A **feature** session is a host project's own automation or chat doing
+product work. The toolkit provides the mechanism and the host declares which launches are which: `FEATURE_SESSIONS=1` in `.ai-toolkit/ai-toolkit.local.env` opts the project in
+(as for every key, a value in the caller's environment wins over the file; the refusals below never depend on it), and each feature launch adds `--add-dir ai-toolkit-feature` to Claude's arguments (in Orca, the automation's extra agent arguments, which accept `--add-dir`; the launcher removes
+it, so claude never sees it). Nothing declared means cycle.
+
+| | Cycle | Feature |
+|---|---|---|
+| Rules | all | all but `agent-orchestration` and `operational-gotchas` (`CYCLE_RULES` in `bin/claude-spoke`, left out with `claudeMdExcludes` in the inline `--settings`) |
+| Guard file hooks | all | PreToolUse only: `push-guard`, `danger-guard` (with `judge`), `secrets-scan` |
+| Remote Control and notifications | worker: both off; coordinator or hub: Remote Control on | not set: the user's own settings |
+| MCP servers | worker: the toolkit's list; coordinator or hub: the user's own | the user's own |
+| OTel | `spoke_run_id`, or `role=coordinator` | `role=feature` |
+
+The launcher refuses a declared launch, starting nothing, in a worktree holding `.ai-toolkit/spoke-run-id`, in any linked worktree (or where git cannot tell), and in a project
+that did not opt in; `GIT_DIR` and its siblings are ignored for these checks. A cycle launch therefore cannot turn into a feature one. In an unsynced project the argument is
+dropped and claude starts plain. As before, a `claude` a session starts itself is only as guarded as that launch.
 
 ## Lifecycle of one issue
 

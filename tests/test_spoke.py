@@ -177,6 +177,60 @@ def test_a_human_session_keeps_its_own_mcp_servers(run, stubs, repo):
     assert stubs.calls("claude") == [["--settings", COORD_SETTINGS(tk), "--mcp-config", "mine.json", "-p"]]   # no run id: nothing added, nothing refused
 
 
+FEATURE = ["--add-dir", "ai-toolkit-feature"]   # what a host puts in a feature automation's extra arguments to declare that launch
+
+
+def declaring(repo, local="FEATURE_SESSIONS=1\n"):
+    """A synced project with the toolkit's real guard file and a local env that, by default, opts into feature sessions."""
+    tk = synced(repo)
+    (tk / "claude-settings.json").write_text((V2 / "settings/claude/settings.json").read_text())
+    (tk / "ai-toolkit.local.env").write_text(local)
+    return tk
+
+
+@pytest.mark.parametrize("sentinel", [FEATURE, ["=".join(FEATURE)]])
+def test_a_declared_feature_launch_gets_the_universal_rules_and_the_pretooluse_guards_only(run, stubs, repo, sentinel):
+    tk = declaring(repo, "FEATURE_SESSIONS=1\nCLAUDE_ACCOUNTS=max client\n")
+    (tk / "toolkit-version").write_text("abcdef012345\n")
+    r = run([SPOKE, "--add-dir", "/data", *sentinel, "-p", "x"], cwd=repo.root)
+    assert r.returncode == 0, r.stderr
+    (argv,) = stubs.calls("claude")
+    assert argv[0] == "--settings" and argv[2:] == ["--add-dir", "/data", "-p", "x"]   # the sentinel never reaches claude; another --add-dir does
+    guards = json.loads((tk / "claude-settings.json").read_text())["hooks"]["PreToolUse"]
+    assert len(guards) == 3 and json.loads(argv[1]) == {   # no lint or permission hook, no Remote Control or notification value: the human's own settings apply
+        "disableAllHooks": False, "hooks": {"PreToolUse": guards},
+        "claudeMdExcludes": [f"**/.claude/rules/ai-toolkit/{n}.md" for n in ("agent-orchestration", "operational-gotchas")]}
+    env = stubs.env("claude")
+    assert "OTEL_RESOURCE_ATTRIBUTES=role=feature,repo=origin,toolkit_version=abcdef012345,account=max\n" in env + "\n" and f"AI_TOOLKIT_DIR={tk}\n" in env
+    assert run([SPOKE, "-p"], cwd=repo.root).returncode == 0   # the opt-in alone declares nothing: the full framework
+    assert stubs.calls("claude")[-1] == ["--settings", COORD_SETTINGS(tk), "-p"] and "role=coordinator," in stubs.env("claude")
+
+
+@pytest.mark.parametrize("case,local,why", [
+    ("marker", "FEATURE_SESSIONS=1\n", "spoke worktree"),
+    ("empty-marker", "FEATURE_SESSIONS=1\n", "spoke worktree"),
+    ("git-env", "FEATURE_SESSIONS=1\n", "spoke worktree"),    # git variables naming the main checkout do not hide the worktree it starts in
+    ("linked", "FEATURE_SESSIONS=1\n", "linked worktree"),    # a worktree whose marker is gone is still cycle
+    ("main", "", "FEATURE_SESSIONS"),
+    ("main", "FEATURE_SESSIONS=0\n", "FEATURE_SESSIONS"),
+    ("unsynced", "", None),                                   # nothing to reduce: the sentinel is dropped, plain claude
+])
+def test_the_feature_set_is_refused_to_a_cycle_session_and_to_a_project_that_did_not_opt_in(run, stubs, repo, case, local, why):
+    if case != "unsynced":
+        declaring(repo, local)
+    cwd, env = repo.root, {}
+    if case in ("marker", "empty-marker"):
+        (repo.root / ".ai-toolkit/spoke-run-id").write_text("abc\n" if case == "marker" else "")
+        env = {"FEATURE_SESSIONS": 1}
+    elif case == "git-env":
+        cwd, env = in_spoke(repo), {"GIT_DIR": repo.root / ".git", "GIT_WORK_TREE": repo.root}
+    elif case in ("linked", "unsynced"):
+        cwd = repo.wt("w")
+    r = run([SPOKE, *FEATURE, "-p"], cwd=cwd, **env)
+    assert (r.returncode == 0) == (why is None) and stubs.calls("claude") == ([] if why else [["-p"]]), r.stderr
+    assert why is None or why in r.stderr
+
+
 def test_install_checks_prerequisites_then_prints_the_orca_override_without_a_path_shim(run, stubs, tmp_path):
     # spawns are the cost on macOS: a set ORCA_ROOT_PATH spares load_env its `git rev-parse` (the /usr/bin git there is an xcrun shim), STUB_NOENV the stub its `env`
     quick = {"ORCA_ROOT_PATH": tmp_path, "STUB_NOENV": 1}
