@@ -281,7 +281,7 @@ def closing(C, tmp_path, link_script):   # --close-after-attach against a fake O
     app = tmp_path / "Orca app/Contents"
     (app / "Resources/bin").mkdir(parents=True)
     (app / "MacOS").mkdir()
-    link_script(app / "MacOS/Orca", f'#!/bin/sh\n[ "$ELECTRON_RUN_AS_NODE" = 1 ] || exit 9\nexec {shlex.quote(shutil.which("node"))} "$@"\n')
+    link_script(app / "MacOS/Orca", f'#!/bin/sh\n[ "$ELECTRON_RUN_AS_NODE" = 1 ] || exit 9\nexec {shlex.quote(shutil.which("node") or "node")} "$@"\n')
     log, said = tmp_path / "t.jsonl", tmp_path / "state/run_t/attended"
     log.write_text(entry())
     said.parent.mkdir(parents=True, exist_ok=True)
