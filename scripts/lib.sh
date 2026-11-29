@@ -227,12 +227,12 @@ scrub_identities() {
   local v own n scrub_names re='^[A-Za-z_][A-Za-z0-9_]*[*]?$'
   own="PROVIDER_$(agent_key "$1")_ROUTE"
   for v in $(builtin compgen -v PROVIDER_); do
-    case "$v" in *_SCRUB) ;; *_ROUTE) [ "$v" != "$own" ] || continue ;; *) continue ;; esac
+    case "$v" in *_SCRUB | *_ROUTE) ;; *) continue ;; esac
     read -r -a scrub_names <<< "${!v}"
     for n in ${scrub_names[@]+"${scrub_names[@]}"}; do
       [[ $n =~ $re ]] || die "$v holds '$n', not a variable name or prefix*: nothing is started on a half-scrubbed environment"
     done
-    unset_vars ${scrub_names[@]+"${scrub_names[@]}"}
+    [ "$v" = "$own" ] || unset_vars ${scrub_names[@]+"${scrub_names[@]}"}
   done
 }
 # _keychain_secret <agent> <account> <list>: the account's key from the Keychain, on stdout, for the caller to capture; every way it cannot be that account's own is refused.
