@@ -239,7 +239,7 @@ watch_queue() {   # $1 poll number: one look at the queue (#473). Sets $found to
     found="${i#?:}"; return 0
   done; seen="$now"; return 1
 }
-if [ "$watch" = 1 ]; then   # read-only, no terminal handle, never binds the Run: a chat session has no terminal to type into, so its background watcher exits (printing the id) when a decision arrives
+if [ "$watch" = 1 ]; then   # no terminal handle, never binds the Run, writes only the attach record: a chat session has no terminal to type into, so its background watcher exits (printing the id) when a decision arrives
   started=""; seen=""; found=""; bids=""; bok=0
   { me="$(orca_self)" && record_attended "$me"; } || true   # #578: this session attends now
   for ((n = 0; n < ${COORD_WATCH_MAX:-100000000}; n++)); do ! watch_queue "$n" || { echo "$found"; handover_line; exit 0; }; sleep "${COORD_WATCH_SEC:-5}"; done; exit 1
