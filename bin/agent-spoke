@@ -12,15 +12,22 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 agent="${1:-}"
 [[ $agent =~ ^[a-z0-9][a-z0-9-]*$ ]] || usage_exit "usage: ${0##*/} <agent-id> [--account <name>] [args...]"
 shift
-launcher="$(load_env; provider_field "$agent" LAUNCHER)"   # a subshell: the other launcher gets the caller's environment untouched
-[ -z "$launcher" ] || exec "$here/$launcher" "$@"
+from_here() { unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_CEILING_DIRECTORIES ORCA_ROOT_PATH; }   # which project's settings apply comes from where the session starts, never from the caller's environment
+# subshells: the other launcher gets the caller's environment untouched. A LAUNCHER that is set must name one: an emptied one never turns a guarded agent into an unguarded start.
+if (from_here; load_env; v="PROVIDER_$(agent_key "$agent")_LAUNCHER"; [ -n "${!v+x}" ]); then
+  launcher="$(from_here; load_env; provider_field "$agent" LAUNCHER)"
+  [[ $launcher =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "PROVIDER_$(agent_key "$agent")_LAUNCHER is set but names no launcher in bin/ ('$launcher'): $agent is not started without its own launcher"
+  exec "$here/$launcher" "$@"
+fi
 
-unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_CEILING_DIRECTORIES ORCA_ROOT_PATH   # which project's accounts apply comes from where the session starts, never from the caller's environment
+from_here
 load_env
 cli="$(provider_field "$agent" CLI)"
 [ -n "$cli" ] || die "unknown agent '$agent': no PROVIDER_$(agent_key "$agent")_CLI in ai-toolkit.env"
 real="$(agent_setting "$agent" REAL)"; real="${real:-$(command -v "$cli" || true)}"
 [ -n "$real" ] || die "no $cli found on PATH: set $(agent_key "$agent")_REAL"
+[ ! "$real" -ef "${BASH_SOURCE[0]}" ] || die "$cli resolves to this script: set $(agent_key "$agent")_REAL"
+unset AI_TOOLKIT_DIR   # an inherited one would tell /coordinate this session has guards it does not have
 
 kept=(); account=""; named=""
 while [ $# -gt 0 ]; do
@@ -43,7 +50,6 @@ if [ -e "$top/.ai-toolkit/spoke-run-id" ] || [ -f "$tk/claude-settings.json" ]; 
       case "$a" in "$f" | "$f"=*) die "$f never stops a run on this machine: cap it with $(provider_field "$agent" CAPS) (PROVIDER_$(agent_key "$agent")_NOCAP= in the local env once $f works)" ;; esac
     done
   done
-  unset AI_TOOLKIT_DIR   # an inherited one would tell /coordinate this session has guards it does not have
   list="$(agent_setting "$agent" ACCOUNTS)"
   if [ -n "$list" ] || [ -n "$named" ]; then
     [ -n "$named" ] || account="$(first_account "$list")"

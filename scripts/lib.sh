@@ -211,21 +211,27 @@ multi_account() { local a b; read -r a b _ <<< "${1-${CLAUDE_ACCOUNTS:-}}"; [ -n
 agent_key() { printf '%s' "$1" | tr 'a-z-' 'A-Z_'; }
 provider_field() { local v; v="PROVIDER_$(agent_key "$1")_$2"; printf '%s' "${!v:-}"; }
 agent_setting() { local v; v="$(agent_key "$1")_$2"; printf '%s' "${!v:-}"; }
-# set_vars <name|prefix*>...: those of the named variables that are set, one per line.
+# set_vars <name|prefix*>...: those of the named variables that are set, one per line. A prefix matches in any case: an agent may read its variables that way (vibe does).
 set_vars() {
   local p
   for p in "$@"; do
-    case "$p" in *'*') compgen -v "${p%'*'}" || true ;; *) [ -z "${!p+x}" ] || printf '%s\n' "$p" ;; esac
+    case "$p" in
+      *'*') (shopt -s nocasematch; for v in $(builtin compgen -v); do [[ $v != "${p%'*'}"* ]] || printf '%s\n' "$v"; done) ;;
+      *) [ -z "${!p+x}" ] || printf '%s\n' "$p" ;;
+    esac
   done
 }
 unset_vars() { local v; for v in $(set_vars "$@"); do unset "$v"; done; }
 # scrub_identities <agent>: unset what says WHOSE login any provider uses (SCRUB), and where every OTHER provider's traffic goes (ROUTE; the agent's own route is its launcher's call).
 scrub_identities() {
-  local v own scrub_names
+  local v own n scrub_names re='^[A-Za-z_][A-Za-z0-9_]*[*]?$'
   own="PROVIDER_$(agent_key "$1")_ROUTE"
-  for v in $(compgen -v PROVIDER_); do
+  for v in $(builtin compgen -v PROVIDER_); do
     case "$v" in *_SCRUB) ;; *_ROUTE) [ "$v" != "$own" ] || continue ;; *) continue ;; esac
     read -r -a scrub_names <<< "${!v}"
+    for n in ${scrub_names[@]+"${scrub_names[@]}"}; do
+      [[ $n =~ $re ]] || die "$v holds '$n', not a variable name or prefix*: nothing is started on a half-scrubbed environment"
+    done
     unset_vars ${scrub_names[@]+"${scrub_names[@]}"}
   done
 }
@@ -253,11 +259,15 @@ _share_account() {
 # use_account <agent> <account>: make this process's environment that one account's, or die: no other account is ever used instead. Every refusal comes before anything is changed; then every provider's identity variables are
 # dropped, the account's directory is linked and exported (ACCOUNT_DIR, empty for the stored login, which exports no directory) and its Keychain key, if the agent takes one, is exported: in the environment only, never in a file, an argument or a message.
 use_account() {
-  local agent="$1" name="$2" key list home_var base scrub stored dir login key_var secret="" share
+  local agent="$1" name="$2" key list home_var base scrub stored dir login login_cmd key_var secret="" share var_name='^[A-Z_][A-Z0-9_]*$'
   { set +x; } 2> /dev/null   # the key passes through here: never traced
   key="$(agent_key "$agent")"; list="$(agent_setting "$agent" ACCOUNTS)"
   home_var="$(provider_field "$agent" HOME_VAR)"; base="$(provider_field "$agent" BASE)"; scrub="$(provider_field "$agent" SCRUB)"
   [ -n "$home_var" ] && [ -n "$base" ] && [ -n "$scrub" ] || die "incomplete descriptor for agent '$agent': PROVIDER_${key}_HOME_VAR, PROVIDER_${key}_BASE and PROVIDER_${key}_SCRUB are all needed"
+  key_var="$(provider_field "$agent" KEY_VAR)"
+  # checked before any key is read: bash prints the whole name=value of an export whose name it rejects. Upper case only, so a name never lands on one of this function's own variables
+  [[ $home_var =~ $var_name ]] || die "PROVIDER_${key}_HOME_VAR is not a variable name (upper case, digits, _): '$home_var'"
+  [ -z "$key_var" ] || [[ $key_var =~ $var_name ]] || die "PROVIDER_${key}_KEY_VAR is not a variable name (upper case, digits, _): '$key_var'"
   valid_account "$name" || die "'$name' is not an account name (lower case letters, digits and - only)"
   account_listed "$name" "$list" || die "account '$name' is not listed in ${key}_ACCOUNTS (${list:-empty}): this project may not use it"
   stored="$(agent_setting "$agent" STORED_ACCOUNT)"; stored="${stored:-$(provider_field "$agent" STORED)}"
@@ -266,9 +276,10 @@ use_account() {
   elif [ -d "$dir" ]; then
     login="$(provider_field "$agent" LOGIN_FILE)"
     [ -z "$login" ] || jq -e "$(provider_field "$agent" LOGIN_JQ)" "$dir/$login" > /dev/null 2>&1 || die "no login in $dir: run $home_var=$dir $(provider_field "$agent" LOGIN_CMD)"
-  else die "account '$name' is neither the stored login (${key}_STORED_ACCOUNT=${stored:-none}) nor a config directory $dir: create it ($home_var=$dir holds that account's own files and login), no other account is used instead"
+  else
+    login_cmd="$(provider_field "$agent" LOGIN_CMD)"
+    die "account '$name' is neither the stored login (${key}_STORED_ACCOUNT=${stored:-none}) nor a config directory $dir: create it${login_cmd:+ and log in with $home_var=$dir $login_cmd}, no other account is used instead"
   fi
-  key_var="$(provider_field "$agent" KEY_VAR)"
   [ -z "$key_var" ] || secret="$(_keychain_secret "$agent" "$name" "$list")" || exit 1
   scrub_identities "$agent"
   if [ -n "$dir" ]; then
@@ -276,7 +287,7 @@ use_account() {
     _share_account "$base" "$dir" "$name" ${share[@]+"${share[@]}"}
     export "$home_var=$dir"
   fi
-  [ -z "$key_var" ] || export "$key_var=$secret"
+  if [ -n "$key_var" ]; then printf -v "$key_var" '%s' "$secret"; export "${key_var?}"; fi
   # shellcheck disable=SC2034  # read by bin/claude-spoke
   ACCOUNT_DIR="$dir"
 }
