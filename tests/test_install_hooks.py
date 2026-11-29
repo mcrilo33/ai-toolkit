@@ -44,11 +44,13 @@ def test_install_sets_core_hooks_path_on_the_target_repo_only(run, tool, repo, t
 def test_install_takes_the_target_repo_as_an_argument(run, tool, repo, tmp_path):
     synced(repo)
     (tool / "bin" / "agent-spoke").chmod(0o644)
+    (repo.root / ".ai-toolkit" / "ai-toolkit.local.env").write_text("PROVIDER_ACME_CLI=acme\n")
     r = run(["bash", str(tool / "scripts" / "install.sh"), str(repo.root)], cwd=tmp_path)
     assert r.returncode == 0, r.stderr
     assert local_hooks_path(repo.root) == str(repo.root / ".ai-toolkit" / "hooks" / "git")
     assert f"{tool}/bin/agent-spoke mistral-vibe" in r.stdout and "agent-spoke claude" not in r.stdout   # an agent with a launcher of its own keeps it
     assert "--account" in r.stdout and os.access(tool / "bin" / "agent-spoke", os.X_OK)
+    assert f"{tool}/bin/agent-spoke acme" in r.stdout   # an agent the target repo alone describes, whatever directory install.sh runs from
 
 
 def test_install_in_a_repo_that_was_not_synced_wires_nothing(run, tool, repo):
