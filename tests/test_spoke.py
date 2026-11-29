@@ -478,6 +478,8 @@ def test_a_claude_account_drops_every_other_providers_variables_and_needs_its_ow
     assert run([SPOKE], cwd=repo.root, CLAUDE_ACCOUNTS="", **other, **env).returncode == 0 and "MISTRAL_API_KEY=zz-probe-9\n" in stubs.env("claude")   # no list: as before
     gone = run([SPOKE], cwd=repo.root, CLAUDE_ACCOUNTS="gone", **env)
     assert gone.returncode != 0 and f"CLAUDE_CONFIG_DIR={env['HOME']}/.claude-gone claude auth login" in gone.stderr   # the command that makes it usable
+    own = run([SPOKE], cwd=repo.root, PROVIDER_CLAUDE_ROUTE="ANTHROPIC_BASE_URL, ANTHROPIC_API_HOST", **env)
+    assert own.returncode != 0 and "not a variable name or prefix" in own.stderr   # its own route list too: a half-dropped gateway would receive the chosen login
     (tmp_path / "none.env").write_text("")
     r = run([SPOKE], cwd=repo.root, AI_TOOLKIT_ENV=tmp_path / "none.env", **env)
     assert r.returncode != 0 and "PROVIDER_CLAUDE_" in r.stderr and len(stubs.calls("claude")) == 2   # never a session whose scrub list is empty
