@@ -200,12 +200,86 @@ record_account() {   # <run> <dispatch> <account> [failover]: the account the lo
 }
 recorded_issue() { local n; _dispatch_id_ok "$2" && n="$(head -n 1 "$(spool_dir "$1")/dispatch/$2" 2> /dev/null)" && [[ $n =~ ^[0-9]+$ ]] && printf '%s' "$n"; }   # <run> <dispatch>: rc 1 = none
 
-# Claude accounts (#556). CLAUDE_ACCOUNTS is the project's ordered list of the accounts it may use (per machine, .ai-toolkit/ai-toolkit.local.env); the first is the default.
-# An account is used for a project only if the project lists it: the launcher and dispatch.sh both check, and the loop only ever picks from the list.
+# Accounts (#556, #580). <ID>_ACCOUNTS is the project's ordered list of the accounts it may use on an agent (per machine, .ai-toolkit/ai-toolkit.local.env); the first is the default.
+# An account is used for a project only if the project lists it: the launchers and dispatch.sh both check, and the loop only ever picks from the list. The list helpers read CLAUDE_ACCOUNTS, the cycle's agent, when given none.
 valid_account() { [[ "$1" =~ ^[a-z0-9][a-z0-9-]*$ ]]; }   # the name goes into a typed command line and a directory name: lower case, digits and - only, so one name is one directory (macOS paths ignore case)
-account_listed() { case " ${CLAUDE_ACCOUNTS:-} " in *" $1 "*) return 0 ;; esac; return 1; }
-first_account() { local a; read -r a _ <<< "${CLAUDE_ACCOUNTS:-}"; printf '%s' "$a"; }
-multi_account() { local a b; read -r a b _ <<< "${CLAUDE_ACCOUNTS:-}"; [ -n "$b" ]; }   # 2+ entries: the only lists a failover can use
+account_listed() { case " ${2-${CLAUDE_ACCOUNTS:-}} " in *" $1 "*) return 0 ;; esac; return 1; }
+first_account() { local a; read -r a _ <<< "${1-${CLAUDE_ACCOUNTS:-}}"; printf '%s' "$a"; }
+multi_account() { local a b; read -r a b _ <<< "${1-${CLAUDE_ACCOUNTS:-}}"; [ -n "$b" ]; }   # 2+ entries: the only lists a failover can use
+
+# Agent providers (#580). What an agent is, is data: PROVIDER_<ID>_<FIELD> (ai-toolkit.env describes the fields), <ID> its Orca agent id upper-cased with - as _. What a machine sets for it is <ID>_<NAME>. No code names a provider.
+agent_key() { printf '%s' "$1" | tr 'a-z-' 'A-Z_'; }
+provider_field() { local v; v="PROVIDER_$(agent_key "$1")_$2"; printf '%s' "${!v:-}"; }
+agent_setting() { local v; v="$(agent_key "$1")_$2"; printf '%s' "${!v:-}"; }
+# set_vars <name|prefix*>...: those of the named variables that are set, one per line.
+set_vars() {
+  local p
+  for p in "$@"; do
+    case "$p" in *'*') compgen -v "${p%'*'}" || true ;; *) [ -z "${!p+x}" ] || printf '%s\n' "$p" ;; esac
+  done
+}
+unset_vars() { local v; for v in $(set_vars "$@"); do unset "$v"; done; }
+# scrub_identities <agent>: unset what says WHOSE login any provider uses (SCRUB), and where every OTHER provider's traffic goes (ROUTE; the agent's own route is its launcher's call).
+scrub_identities() {
+  local v own scrub_names
+  own="PROVIDER_$(agent_key "$1")_ROUTE"
+  for v in $(compgen -v PROVIDER_); do
+    case "$v" in *_SCRUB) ;; *_ROUTE) [ "$v" != "$own" ] || continue ;; *) continue ;; esac
+    read -r -a scrub_names <<< "${!v}"
+    unset_vars ${scrub_names[@]+"${scrub_names[@]}"}
+  done
+}
+# _keychain_secret <agent> <account> <list>: the account's key from the Keychain, on stdout, for the caller to capture; every way it cannot be that account's own is refused.
+_keychain_secret() {
+  local item secret var
+  item="$(provider_field "$1" KEYCHAIN)"; var="$(provider_field "$1" KEY_VAR)"
+  [ -n "$item" ] || die "no PROVIDER_$(agent_key "$1")_KEYCHAIN: the Keychain item that holds $var"
+  [[ $item == *'{account}'* ]] || ! multi_account "$3" || die "PROVIDER_$(agent_key "$1")_KEYCHAIN ($item) must contain {account} when 2+ accounts are listed: two accounts never share one key"
+  item="${item//'{account}'/$2}"
+  secret="$(security find-generic-password -a "${USER:-$(id -un)}" -s "$item" -w 2> /dev/null)" && [ -n "$secret" ] \
+    || die "no Keychain item '$item' for account '$2' ($var): add it with: security add-generic-password -a \"\$USER\" -s $item -w ; no other key is used instead"
+  printf '%s' "$secret"
+}
+# _share_account <base> <dir> <name> <entry>...: link into the account's directory what it shares with ~/<base>, only where it has nothing of its own.
+_share_account() {
+  local base="$1" dir="$2" name="$3" src="$HOME/$1" n; shift 3
+  for n in "$@"; do
+    [ -e "$src/$n" ] || continue
+    [ "$(readlink "$dir/$n" 2> /dev/null)" != "$src/$n" ] || continue
+    if [ -e "$dir/$n" ] || [ -L "$dir/$n" ]; then warn "$dir/$n is not a link to ~/$base/$n: kept, so account $name does not share it"
+    else ln -sn "$src/$n" "$dir/$n" 2> /dev/null || [ "$(readlink "$dir/$n" 2> /dev/null)" = "$src/$n" ] || die "cannot link $dir/$n"; fi   # -n: two launches may start together, and the loser must not link inside the winner's link (that would write into the base directory)
+  done
+}
+# use_account <agent> <account>: make this process's environment that one account's, or die: no other account is ever used instead. Every refusal comes before anything is changed; then every provider's identity variables are
+# dropped, the account's directory is linked and exported (ACCOUNT_DIR, empty for the stored login, which exports no directory) and its Keychain key, if the agent takes one, is exported: in the environment only, never in a file, an argument or a message.
+use_account() {
+  local agent="$1" name="$2" key list home_var base scrub stored dir login key_var secret="" share
+  { set +x; } 2> /dev/null   # the key passes through here: never traced
+  key="$(agent_key "$agent")"; list="$(agent_setting "$agent" ACCOUNTS)"
+  home_var="$(provider_field "$agent" HOME_VAR)"; base="$(provider_field "$agent" BASE)"; scrub="$(provider_field "$agent" SCRUB)"
+  [ -n "$home_var" ] && [ -n "$base" ] && [ -n "$scrub" ] || die "incomplete descriptor for agent '$agent': PROVIDER_${key}_HOME_VAR, PROVIDER_${key}_BASE and PROVIDER_${key}_SCRUB are all needed"
+  valid_account "$name" || die "'$name' is not an account name (lower case letters, digits and - only)"
+  account_listed "$name" "$list" || die "account '$name' is not listed in ${key}_ACCOUNTS (${list:-empty}): this project may not use it"
+  stored="$(agent_setting "$agent" STORED_ACCOUNT)"; stored="${stored:-$(provider_field "$agent" STORED)}"
+  dir="$HOME/$base-$name"
+  if [ "$name" = "$stored" ]; then dir=""
+  elif [ -d "$dir" ]; then
+    login="$(provider_field "$agent" LOGIN_FILE)"
+    [ -z "$login" ] || jq -e "$(provider_field "$agent" LOGIN_JQ)" "$dir/$login" > /dev/null 2>&1 || die "no login in $dir: run $home_var=$dir $(provider_field "$agent" LOGIN_CMD)"
+  else die "account '$name' is neither the stored login (${key}_STORED_ACCOUNT=${stored:-none}) nor a config directory $dir: create it ($home_var=$dir holds that account's own files and login), no other account is used instead"
+  fi
+  key_var="$(provider_field "$agent" KEY_VAR)"
+  [ -z "$key_var" ] || secret="$(_keychain_secret "$agent" "$name" "$list")" || exit 1
+  scrub_identities "$agent"
+  if [ -n "$dir" ]; then
+    read -r -a share <<< "$(provider_field "$agent" SHARE)"
+    _share_account "$base" "$dir" "$name" ${share[@]+"${share[@]}"}
+    export "$home_var=$dir"
+  fi
+  [ -z "$key_var" ] || export "$key_var=$secret"
+  # shellcheck disable=SC2034  # read by bin/claude-spoke
+  ACCOUNT_DIR="$dir"
+}
 # free_account <run>: the first listed account not known (the Run's spool, exhausted/<account> = the epoch of its reset) to be at its usage limit; a record whose reset has passed is dropped. rc 1 = every one is exhausted.
 free_account() {
   local a f e

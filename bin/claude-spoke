@@ -10,7 +10,7 @@
 # Claude account (#556): the project's CLAUDE_ACCOUNTS (per machine, ai-toolkit.local.env) lists the accounts it may use, the first being the default; --account <name> picks another listed one (the loop names it on a worker's launch line).
 # An account is the stored login of ~/.claude (CLAUDE_STORED_ACCOUNT, default max: nothing is exported) or a config-directory account: a full login in ~/.claude-<name>, selected with CLAUDE_CONFIG_DIR and sharing the user's settings, skills and memory by symlink.
 # A listed name that is neither is refused, never replaced by another account. The launcher handles no token: an inherited CLAUDE_CODE_OAUTH_TOKEN (and every other variable that would decide whose login Claude uses) is unset, so the chosen account is the one used.
-# A name the project does not list is refused.
+# A name the project does not list is refused. What the account is made of (directory variable, login check, shared entries, variables dropped) is Claude's descriptor in ai-toolkit.env, applied by lib.sh's use_account (#580).
 # To use Orca's Chat UI, put --settings ai-toolkit in Orca's Claude arguments: the launcher swaps it for the project's guard file (Orca's own --settings would switch every hook off).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -74,30 +74,15 @@ fi
 tag=""; cfg=""
 if [ -n "$synced" ] && { [ -n "${CLAUDE_ACCOUNTS:-}" ] || [ -n "$named" ]; }; then
   [ -n "$named" ] || account="$(first_account)"
-  valid_account "$account" || die "'$account' is not an account name (lower case letters, digits and - only)"
-  account_listed "$account" || die "account '$account' is not listed in CLAUDE_ACCOUNTS (${CLAUDE_ACCOUNTS:-empty}): this project may not use it"
-  # the choice of the login, once, here: the stored login exports nothing; a directory ~/.claude-<name> is its own full login; anything else is refused
-  # whatever in the caller's env says WHOSE login Claude uses is dropped for every listed project (Orca's account switcher or a parent session on another account would otherwise win). Where it goes (a gateway) is dropped too, unless the project lists one stored account
-  # and the caller set no login of its own: a gateway URL kept next to a dropped credential would take the chosen login's own to that host.
-  ident=(CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CONFIG_DIR ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_SECURESTORAGE_CONFIG_DIR ANTHROPIC_PROFILE ANTHROPIC_CONFIG_DIR CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR CLAUDE_CODE_OAUTH_REFRESH_TOKEN
-    CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_GATEWAY CLAUDE_CODE_GATEWAY_TOKEN CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR CLAUDE_CODE_USE_ANTHROPIC_AWS ANTHROPIC_AWS_API_KEY
-    CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD CLAUDE_CODE_USE_MANTLE CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR ANTHROPIC_IDENTITY_TOKEN ANTHROPIC_IDENTITY_TOKEN_FILE CLAUDE_CODE_SESSION_ACCESS_TOKEN CLAUDE_CODE_SESSIONS_OAUTH_TOKEN CLAUDE_CODE_HOST_AUTH_ENV_VAR)
-  keep_gateway=1; if multi_account || [ "$account" != "${CLAUDE_STORED_ACCOUNT:-max}" ]; then keep_gateway=""; fi
-  for v in "${ident[@]}"; do [ -z "${!v+x}" ] || keep_gateway=""; done
-  unset "${ident[@]}"
-  [ -n "$keep_gateway" ] || unset ANTHROPIC_BASE_URL ANTHROPIC_CUSTOM_HEADERS CLAUDE_CODE_API_BASE_URL ANTHROPIC_API_HOST ANTHROPIC_UNIX_SOCKET CLAUDE_CODE_CUSTOM_OAUTH_URL
-  cfg="$HOME/.claude-$account"
-  if [ "$account" = "${CLAUDE_STORED_ACCOUNT:-max}" ]; then cfg=""
-  elif [ -d "$cfg" ]; then
-    jq -e '.oauthAccount | type == "object"' "$cfg/.claude.json" > /dev/null 2>&1 || die "no login in $cfg: run CLAUDE_CONFIG_DIR=$cfg claude auth login"
-    for n in settings.json CLAUDE.md skills agents commands hooks plugins projects; do   # what the account shares with ~/.claude, by link, only where the directory has nothing of its own
-      [ -e "$HOME/.claude/$n" ] || continue
-      [ "$(readlink "$cfg/$n" 2> /dev/null)" != "$HOME/.claude/$n" ] || continue
-      if [ -e "$cfg/$n" ] || [ -L "$cfg/$n" ]; then warn "$cfg/$n is not a link to ~/.claude/$n: kept, so account $account does not share it"; else ln -sn "$HOME/.claude/$n" "$cfg/$n" 2> /dev/null || [ "$(readlink "$cfg/$n" 2> /dev/null)" = "$HOME/.claude/$n" ] || die "cannot link $cfg/$n"; fi   # -n: two launches may start together, and the loser must not link inside the winner's link (that would write into ~/.claude)
-    done
-    export CLAUDE_CONFIG_DIR="$cfg"
-  else die "account '$account' is neither the stored login (CLAUDE_STORED_ACCOUNT=${CLAUDE_STORED_ACCOUNT:-max}) nor a config directory $cfg: claude auth login with CLAUDE_CONFIG_DIR=$cfg, no other account is used instead"
-  fi
+  # whatever in the caller's env says WHOSE login Claude uses is dropped for every listed project (Orca's account switcher or a parent session on another account would otherwise win), with every other provider's (use_account). Where Claude's
+  # goes (a gateway) is dropped too, unless the project lists one stored account and the caller set no login of its own: a gateway URL kept next to a dropped credential would take the chosen login's own to that host.
+  read -r -a ident <<< "$(provider_field claude SCRUB)"; read -r -a route <<< "$(provider_field claude ROUTE)"
+  [ "${#ident[@]}" -gt 0 ] && [ "${#route[@]}" -gt 0 ] || die "no PROVIDER_CLAUDE_SCRUB or PROVIDER_CLAUDE_ROUTE in ai-toolkit.env: sync ai-toolkit again, never a session with an inherited login"
+  stored="${CLAUDE_STORED_ACCOUNT:-$(provider_field claude STORED)}"
+  keep_gateway=1; if multi_account || [ "$account" != "$stored" ] || [ -n "$(set_vars "${ident[@]}")" ]; then keep_gateway=""; fi
+  use_account claude "$account"   # refuses an unlisted or unusable account; the stored login exports nothing, a directory ~/.claude-<name> is its own full login
+  [ -n "$keep_gateway" ] || unset_vars "${route[@]}"
+  cfg="$ACCOUNT_DIR"
   if multi_account; then tag=",account=$account"; fi
   if [ -n "$cfg" ] && [ ! -s "$top/.ai-toolkit/spoke-run-id" ] && [ -f "$HOME/.claude.json" ]; then   # the user-scope MCP servers live in ~/.claude.json, which a config directory does not read: a session of the human gets them from here (a worker has only the toolkit's list).
     # A file, not a process substitution: the fd does not survive the `exec` below. It is a mode-0600 copy of what ~/.claude.json already holds, rewritten at each start (a revoked key stays in it until then).
