@@ -30,7 +30,7 @@ def test_the_skill_exists_within_its_size_cap_with_claude_frontmatter():
     "land.sh --review", "blocked", "hold", "PERMISSION REQUEST", "allow", "deny", "COORD_IDLE_MIN", "orca orchestration worker-show --dispatch <id> --full", "observation.agentWait", "orca terminal read",
     "orca orchestration run-list", "afk-answering", "Scope:", "git log --since", "worker-list",
     "AI_TOOLKIT_DIR", "no toolkit guards", "bin/claude-spoke", "--wait", "run_in_background", "COORD_WATCH_SEC", "7200000",
-    "hand over now (Handover)", "COORD_HANDOVER_TOKENS", "orca agent launch", "--model claude-opus-5-5", "/coordinate attended --run <run>",
+    "hand over now (Handover)", "COORD_HANDOVER_TOKENS", "orca agent launch", "--model claude-opus-5-5", "/coordinate attended --run <run>", "predecessor: <orca session id> <transcript path>", "--close-after-attach",
     "/coordinate away", "--answer away", "NOTIFY_WEBHOOK_URL", "--position", "never both", "handed over to the webhook", "HANDOVER_PLAN_S", "attended --until"])   # the guards precondition: a session not started through the launcher says so
 def test_the_skill_covers_each_mechanic_of_the_brief(needle):
     assert needle in SKILL
@@ -48,6 +48,10 @@ def test_the_handover_is_triggered_by_the_scripts_line_at_an_idle_point_and_neve
     assert re.search(r"launch succeeded.{0,80}TaskStop.{0,60}(watcher|--wait)", h, re.S) and "--retry-launch" in h   # the old watcher would present every decision twice, but only once the successor exists
     assert re.search(r"finished.{0,80}never re-arms `--wait` and never presents again", h, re.S)   # the old chat can still get a turn (a typed loop line, a notification)
     assert re.search(r"presents `--status` while it runs", h)   # no silent window while a terminal successor waits out a land
+    assert re.search(r"--prompt.{0,300}predecessor: <orca session id> <transcript path>", h, re.S)   # #578: the Run has no field for the chain, the prompt carries it
+    assert re.search(r"once attached.{0,200}--close-after-attach <orca session id> '<transcript path>'.{0,120}one background.{0,80}7200000", h, re.S)   # the successor closes: one that never attaches closes nothing
+    assert re.search(r"best effort.{0,200}wrote to it", h, re.S) and "the user may close it" not in h
+    assert re.search(r"one-way.{0,80}cannot be reopened.{0,80}transcript", h, re.S)
 
 
 def test_a_session_not_on_opus_restarts_once_before_its_first_loop_and_an_unknown_model_proceeds():

@@ -1495,11 +1495,53 @@ def transcript(tmp_path, *turns, config="home/.claude", partial=""):   # the cal
 
 def test_wait_and_status_tell_a_session_past_the_context_threshold_to_hand_over(C, tmp_path):   # #574: the trigger is in output the session reads at every wake
     transcript(tmp_path, (2000, False))
-    me = {"CLAUDE_CODE_SESSION_ID": "sid", "CLAUDE_CONFIG_DIR": ""}
+    me = {"CLAUDE_CODE_SESSION_ID": "sid", "CLAUDE_CONFIG_DIR": "", "ORCA_AGENT_SESSION_ID": "orca-old"}
+    prev = f"predecessor: orca-old {tmp_path}/home/.claude/projects/p/sid.jsonl"   # #578: what the successor needs to close this session
     r = watched(C, ([], []), (["msg_a"], []), **me)
-    assert r.returncode == 0 and r.stdout.splitlines() == ["msg_a", HANDOVER]   # the skill reads the id on the first line
+    assert r.returncode == 0 and r.stdout.splitlines() == ["msg_a", HANDOVER, prev]   # the skill reads the id on the first line
     r = C.go("--status", ORCA_TERMINAL_HANDLE="", **me)
-    assert r.returncode == 0 and [ln for ln in r.stdout.splitlines() if ln.startswith("context:")] == [HANDOVER]
+    assert r.returncode == 0 and [ln for ln in r.stdout.splitlines() if ln.startswith(("context:", "predecessor:"))] == [HANDOVER, prev]
+
+
+def agents(C, *rows):   # `orca agent list`: (Orca session id, pane key)
+    C.stubs.reply("orca.agent_list", json.dumps({"result": {"agents": [{"orcaSessionId": i, "paneKey": k} for i, k in rows]}}))
+
+
+@pytest.mark.parametrize(("env", "rows", "recorded"), [
+    pytest.param({"ORCA_AGENT_SESSION_ID": "orca-chat"}, [], "orca-chat", id="chat"),
+    pytest.param({"ORCA_PANE_KEY": "tab:leaf"}, [("orca-term", "tab:leaf"), ("orca-x", "tab:other")], "orca-term", id="terminal"),
+    pytest.param({"ORCA_PANE_KEY": "tab:leaf"}, [("orca-a", "tab:leaf"), ("orca-b", "tab:leaf")], None, id="two-agents-on-the-pane"),
+    pytest.param({}, [("orca-a", None)], None, id="no-identity"),
+])
+def test_wait_records_the_attending_orca_session_and_status_shows_it(C, tmp_path, env, rows, recorded):   # #578: the attach signal the close of the old session waits for
+    agents(C, *rows)
+    watched(C, ([], []), **env)
+    f = tmp_path / "state/run_t/attended"
+    assert (f.read_text() if f.exists() else None) == (recorded and f"{recorded}\n")
+    loop = live_loop(tmp_path, "attended", [])
+    try:
+        out = C.go("--status", ORCA_TERMINAL_HANDLE="").stdout
+    finally:
+        loop.kill()
+        loop.wait()
+    assert [ln for ln in out.splitlines() if ln.startswith("attended by:")] == ([f"attended by: {recorded}"] if recorded else [])
+
+
+@pytest.mark.parametrize(("args", "pane", "recorded"), [
+    pytest.param(["--answer", "attended"], "leaf", "orca-new", id="attended-with-a-session"),
+    pytest.param(["--answer", "attended"], "gone", None, id="a-session-orca-cannot-name"),
+    pytest.param(["--answer", "attended", "--session", ""], "leaf", "orca-old", id="attended-by-a-chat-watcher"),
+    pytest.param(["--answer", "auto"], "leaf", None, id="auto"),
+    pytest.param(["--answer", "attended", "--session", "", "--until", "10:00"], "leaf", None, id="switched-to-away"),
+])
+def test_a_loop_start_records_the_session_it_types_into_and_drops_a_record_nobody_attends(C, tmp_path, args, pane, recorded):
+    f = tmp_path / "state/run_t/attended"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("orca-old\n")
+    C.stubs.reply("orca.terminal_show", json.dumps({"result": {"terminal": {"tabId": "tab", "leafId": pane}}}))
+    agents(C, ("orca-new", "tab:leaf"))
+    assert C.go(*args, AI_TOOLKIT_NOW="10:00", NOTIFY_WEBHOOK_URL=URL if "--until" in args else "").returncode == 0
+    assert (f.read_text() if f.exists() else None) == (recorded and f"{recorded}\n")
 
 
 @pytest.mark.parametrize(("turns", "kw", "env", "said"), [

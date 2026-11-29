@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# coordinator.sh [--run R] [--answer auto|attended|away|human] [--cap N] [--until HH:MM] [--drain] [--status] | --position | --run R --stop: the Run loop (06 section 4,
+# coordinator.sh [--run R] [--answer auto|attended|away|human] [--cap N] [--until HH:MM] [--drain] [--status] | --position | --run R --stop | --run R --close-after-attach <id> <transcript>: the Run loop (06 section 4,
 # "The coordinator"). One foreground process in an Orca terminal on the main checkout, the single consumer of ONE Run
 # (--run re-binds it with run-use; none creates one). Loop: fill slots to --cap (dispatch.sh) -> check --wait -> route each message
 # -> ack the delivery. question: answer.sh (auto) or the human, who types the answer on this terminal; worker_done succeeded: land.sh
@@ -15,8 +15,8 @@
 # --answer away (#543, needs NOTIFY_WEBHOOK_URL and no --session; a loop started with no --answer is away when it is set, else auto; --position prints the position of the loop holding the Run): attended's decisions with no session to type into: a plan the loop leaves open, a permission request and a blocked issue are each POSTed to the webhook as ids only (never a worker's text), at least once: a failed POST (curl -m 5) is one warning and is sent again at the next wake until delivered or the decision is answered. Answers come back through --reply and --dispatch.
 # Hand-over (#546, attended with a valid NOTIFY_WEBHOOK_URL): a decision still unanswered after HANDOVER_PERMISSION_S (a permission request) or HANDOVER_PLAN_S (a plan, a blocked issue) is POSTed like away's, with position attended and handed_over true, and listed in the spool file `handed`: --status shows it on one line, --wait and the typed line skip it. --until then switches to away on the same Run (without a valid webhook it ends the loop).
 # `Land: human` issue (#511): each worker_done is a round report, never landed: the issue gets a "Round finished" comment carrying it, the worktree stays, and while no worker runs on it the round is a decision (--status, --wait). --dispatch <n> '<guidance>' starts the next round (a task titled "#<n> round", which rounds() counts from); the land is the footer set to `Land: auto` and --dispatch <n> 'address: send worker_done again'.
-# --run R --wait [--seen '<ids>'] (a chat session, #473): read-only, needs no terminal; polls every COORD_WATCH_SEC (5) and exits 0 printing the id of a decision that was not waiting when it started (nor in --seen), by notify_queue's rule; a failed read retries.
-# Context hand-over (#574): after that id, and in --status, one line `context: <N>k tokens: hand over now (Handover)` once the calling Claude session ($CLAUDE_CODE_SESSION_ID, its transcript's last main-thread usage) is past COORD_HANDOVER_TOKENS (200000); unknown prints nothing.
+# --run R --wait [--seen '<ids>'] (a chat session, #473): needs no terminal, writes only the attach record (below); polls every COORD_WATCH_SEC (5) and exits 0 printing the id of a decision that was not waiting when it started (nor in --seen), by notify_queue's rule; a failed read retries.
+# Context hand-over (#574): after that id, and in --status, one line `context: <N>k tokens: hand over now (Handover)` once the calling Claude session ($CLAUDE_CODE_SESSION_ID, its transcript's last main-thread usage) is past COORD_HANDOVER_TOKENS (200000); unknown prints nothing. Then, when Orca names that session, `predecessor: <orca session id> <transcript path>`. Old session (#578): the spool file `attended` holds the attending session's Orca id, written here only (--wait; a loop start answering attended with --session; auto and away remove it); --status shows it as `attended by:`. --run R --close-after-attach <id> <transcript>, run by the successor: after COORD_CLOSE_DELAY_S (900) it closes session <id> only if that record names another session and the user wrote nothing to <id> meanwhile; any doubt or failure is one line, exit 0, the session left open. A close is one-way.
 # Hand-over (/coordinate skill): run-use from another terminal always succeeds and FENCES the old holder, whose blocked `check --wait` returns
 # consumer_fenced at once: the loop exits 0 ("taken back by <handle>"), never retries or acks (the batch replays to the new holder). --stop = take
 # the Run from this terminal, then wait until the loop is gone. Without a terminal handle (a chat session) --stop runs itself in a coordinator-stop terminal and exits with that run's status.
@@ -30,7 +30,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 . "$here/lib.sh"
 load_env
 login=""; orig=("$@")   # the arguments the re-exec on a new toolkit version starts again with
-run="${RUN:-}"; answer=""; position=0; cap="${CONCURRENCY_CAP:-3}"; until=""; drain=0; status=0; watch=0; seen_arg=""; seen_given=0; reply=0; reply_id=""; reply_body=""; stop=0; session=""; show_id=""; dreq=0; dreq_n=""; dreq_text=""
+run="${RUN:-}"; answer=""; position=0; cap="${CONCURRENCY_CAP:-3}"; until=""; drain=0; status=0; watch=0; seen_arg=""; seen_given=0; reply=0; reply_id=""; reply_body=""; stop=0; session=""; show_id=""; dreq=0; dreq_n=""; dreq_text=""; closing=0; close_id=""; close_tx=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --run) run="${2:-}"; shift ;; --answer) answer="${2:-}"; shift ;;
@@ -38,12 +38,14 @@ while [ $# -gt 0 ]; do
     --drain) drain=1 ;; --status) status=1 ;; --position) position=1 ;; --wait) watch=1 ;; --seen) seen_arg="${2:-}"; seen_given=1; shift ;; --stop) stop=1 ;; --session) session="${2:-}"; shift ;; --show) show_id="${2:-}"; shift ;;
     --dispatch) dreq=1; dreq_n="${2:-}"; dreq_text="${3:-}"; shift $(($# > 2 ? 2 : $# - 1)) ;;
     --reply) reply=1; reply_id="${2:-}"; reply_body="${3:-}"; shift $(($# > 2 ? 2 : $# - 1)) ;;
-    *) usage_exit "usage: coordinator.sh [--run R] [--answer auto|attended|away|human] [--cap N] [--until HH:MM] [--drain] [--status] | --position | --run R --stop | --run R --wait [--seen '<ids>'] | --run R --reply <msg-id> approve|'approve with: ...'|'revise: ...'|allow|deny | --run R --dispatch <issue> [message] | --run R --show <message-id> (--session <terminal-handle> with the loop)" ;;
+    --close-after-attach) closing=1; close_id="${2:-}"; close_tx="${3:-}"; shift $(($# > 2 ? 2 : $# - 1)) ;;
+    *) usage_exit "usage: coordinator.sh [--run R] [--answer auto|attended|away|human] [--cap N] [--until HH:MM] [--drain] [--status] | --position | --run R --stop | --run R --wait [--seen '<ids>'] | --run R --reply <msg-id> approve|'approve with: ...'|'revise: ...'|allow|deny | --run R --dispatch <issue> [message] | --run R --show <message-id> | --run R --close-after-attach <orca-session-id> <transcript> (--session <terminal-handle> with the loop)" ;;
   esac; shift
 done
 case "$answer" in "" | auto | attended | away | human) ;; *) usage_exit "--answer takes auto, attended, away or human" ;; esac
 [ "$stop" = 0 ] || [ -n "$run" ] || usage_exit "--stop needs --run <run-id>"
 [ "$watch" = 0 ] || [ -n "$run" ] || usage_exit "--wait needs --run <run-id>"
+[ "$closing" = 0 ] || [[ -n $run && $close_id =~ ^[A-Za-z0-9_-]+$ && -n $close_tx && ${COORD_CLOSE_DELAY_S:-900} =~ ^[0-9]+$ ]] || usage_exit "--close-after-attach needs --run <run-id>, the old session's Orca id and its transcript path (COORD_CLOSE_DELAY_S: seconds)"
 [ -z "$run" ] || valid_run "$run" || usage_exit "bad run id '$run'"; [[ -z $session || $session =~ ^term_[A-Za-z0-9_-]+$ ]] || usage_exit "--session takes an Orca terminal handle"; [ "$answer" != attended ] || [ -n "$session" ] || warn "attended without --session: the loop cannot tell the session of a decision, only --status shows the queue"
 case "$cap$until" in *[!0-9:]* | '') usage_exit "--cap takes a number and --until HH:MM" ;; esac
 resolve_main || usage_exit "LAND_MODE is empty or pr, and pr needs MAIN_BRANCH empty or equal to BASE_BRANCH (LAND_MODE=${LAND_MODE:-}, MAIN_BRANCH=${MAIN_BRANCH:-}, BASE_BRANCH=${BASE_BRANCH:-})"
@@ -169,20 +171,26 @@ if [ "$position" = 1 ]; then   # #543: the position of the loop holding this pro
   valid_run "$run" || exit 1; h="$(okread -r '.result.run.coordinator_handle // empty' -- orchestration run-show --id "$run" --full)" || exit 1
   m="$(live_hold eq "$h")" && m="${m%% *}" || m=none; [ "$m" != human ] || m=attended; echo "$m"; exit 0
 fi
+agent_on() { orca_json agent list 2> /dev/null | jq -er --argjson k "$1" '[.result.agents[] | select(.paneKey as $p | any($k[]; . != null and . == $p)) | .orcaSessionId // empty] | if length == 1 then .[0] else empty end' 2> /dev/null; }   # $1 JSON array of pane keys: the Orca session id of the one agent on them; none or several = status 1
+orca_self() { [ -z "${ORCA_AGENT_SESSION_ID:-}" ] || { echo "$ORCA_AGENT_SESSION_ID"; return 0; }; [ -n "${ORCA_PANE_KEY:-}" ] && agent_on "$(jq -cn --arg k "$ORCA_PANE_KEY" '[$k]')"; }   # the calling session's Orca id: a chat has it in its environment, a terminal session is the agent on its own pane
+agent_in() { local k; k="$(orca_json terminal show --terminal "$1" 2> /dev/null | jq -ec '.result.terminal // .result | ["\(.tabId):\(.leafId)", .recordedPaneKey]' 2> /dev/null)" && agent_on "$k"; }   # $1 terminal handle: its agent's Orca session id
+record_attended() { local d; d="$(spool_dir "$run")"; [ -n "$1" ] || { rm -f "$d/attended"; return 0; }; (umask 077; mkdir -p "$d"; printf '%s\n' "$1" > "$d/attended"); }   # $1 Orca session id, "" = nobody known: the attach record
 handover_line() {   # #574: past the threshold, the calling session's one cue to hand over (the /coordinate skill's Handover); no id, transcript or usage = unknown = nothing. fromjson?: the transcript may be mid-write
-  local f n=""; [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || return 0
+  local f n="" t="" me; [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || return 0
   for f in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"$CLAUDE_CODE_SESSION_ID".jsonl; do
-    [ ! -f "$f" ] || n="$(tail -n 200 "$f" | jq -Rn '[inputs | fromjson? | select(.type == "assistant" and .isSidechain != true and .message.usage)] | last // empty
+    [ -f "$f" ] || continue; t="$f"; n="$(tail -n 200 "$f" | jq -Rn '[inputs | fromjson? | select(.type == "assistant" and .isSidechain != true and .message.usage)] | last // empty
       | .message.usage | .input_tokens + .cache_read_input_tokens + .cache_creation_input_tokens' 2> /dev/null)" || n=""
   done
   [[ $n =~ ^[0-9]+$ ]] && [ "$n" -gt "${COORD_HANDOVER_TOKENS:-200000}" ] || return 0
   echo "context: $((n / 1000))k tokens: hand over now (Handover)"
+  ! me="$(orca_self 2> /dev/null)" || echo "predecessor: $me $t"   # #578: the successor's prompt carries it
 }
 if [ "$status" = 1 ] || [ -n "$show_id" ]; then   # read-only: the Run, its live workers, and the questions nobody has replied to; --show: one of them whole
   [ -n "$run" ] || run="$(orca_json orchestration run-current --full | jq -r '.result.run.id // empty')"; if [ -n "$show_id" ]; then m="$(open_q | jq -c --arg i "$show_id" 'select(.id == $i)')" && [ -n "$m" ] || die "no open question $show_id on run $run"; show_q "$(question_of "$m")" 1000000; exit 0; fi
   log "run: $run"; h="$(holder)"; echo "held by: $(if m="$(live_hold eq "$h")"; then echo "coordinator.sh ($m), terminal $h"; elif [ -n "$h" ]; then echo "a session ($h)"; else echo nobody; fi)"
   handover_line   # near the top: a long output is cut from the end
   lm="$(live_hold ne "")" || { echo "no coordinator.sh loop is running for this Run"; [ ! -s "$(spool_dir "$run")/loop.log" ] || { echo "its last log lines:"; tail -n 3 "$(spool_dir "$run")/loop.log" | LC_ALL=C tr -d '\000-\010\013-\037\177' | sed 's/^/  /'; }; }; q=""; for f in "$(spool_dir "$run")/replies"/*; do [ ! -f "$f" ] || q="$q${f##*/} "; done; [ -z "$q" ] || echo "replies queued in the spool: $q"
+  f="$(spool_dir "$run")/attended"; [[ $lm != attended* || ! -f $f ]] || echo "attended by: $(head -n 1 "$f")"
   if ! t="$(telemetry)"; then echo "telemetry: $t"; fi
   echo "live workers:"   # verdict, the agent's activity and the silence: `unverifiable` for a long run tells a stuck worker from a working one
   wl | jq -r '.result.workers[] | select(.dispatchStatus == "dispatched") | "\(.dispatchId) \(.resource.worktreeId | sub("^.*::"; "")) \(.projection.liveness.verdict) \(.projection.stage.activity // "-")"' | while read -r d w v a; do
@@ -231,9 +239,53 @@ watch_queue() {   # $1 poll number: one look at the queue (#473). Sets $found to
     found="${i#?:}"; return 0
   done; seen="$now"; return 1
 }
-if [ "$watch" = 1 ]; then   # read-only, no terminal handle, never binds the Run: a chat session has no terminal to type into, so its background watcher exits (printing the id) when a decision arrives
+if [ "$watch" = 1 ]; then   # no terminal handle, never binds the Run, writes only the attach record: a chat session has no terminal to type into, so its background watcher exits (printing the id) when a decision arrives
   started=""; seen=""; found=""; bids=""; bok=0
+  { me="$(orca_self)" && record_attended "$me"; } || true   # #578: this session attends now
   for ((n = 0; n < ${COORD_WATCH_MAX:-100000000}; n++)); do ! watch_queue "$n" || { echo "$found"; handover_line; exit 0; }; sleep "${COORD_WATCH_SEC:-5}"; done; exit 1
+fi
+
+ORCA_RPC_JS='const [mod, method, sessionId] = process.argv.slice(1); const out = (s, rc) => process.stdout.write(s, () => process.exit(rc));
+(async () => new (require(mod).RuntimeClient)().call(method, { sessionId }))().then((r) => r.ok ? out(JSON.stringify(r.result ?? null), 0) : out(String(r.error?.code ?? "refused"), 1), (e) => out(String(e.code ?? e.message), 1));'
+orca_rpc() {   # $1 method, $2 Orca session id: one call through Orca's bundled Node and runtime client; the result, or why not, on stdout. The module is looked up at each call: Orca moves it between releases
+  local bin="${ORCA_CLI_BIN_DIR:-}" res cli mod="" f
+  [ -n "$bin" ] || bin="$(dirname "$(readlink -f "$(command -v orca)")")"; res="$(dirname "$bin")"; cli="$res/app.asar.unpacked/out/cli"
+  for f in "$cli/runtime/client.js" "$cli/runtime-client.js"; do [ ! -f "$f" ] || { mod="$f"; break; }; done
+  [ -n "$mod" ] || mod="$(grep -rl --include='*.js' 'exports\.RuntimeClient' "$cli" 2> /dev/null | sort | head -n 1)"
+  [ -n "$mod" ] || { echo "no runtime client module under $cli"; return 1; }
+  ELECTRON_RUN_AS_NODE=1 "$res/../MacOS/Orca" -e "$ORCA_RPC_JS" "$mod" "$1" "$2" 2> /dev/null
+}
+user_mark() {   # $1 chat|terminal, $2 Orca id, $3 transcript: changes when the user writes to the session (a chat: its last user item; a terminal: its main-thread user entries and queued prompts, an unknown kind counting too); status 1 = unreadable, with why
+  local o
+  if [ "$1" = chat ]; then
+    o="$(orca_rpc agentSession.conversationOutline "$2")" || { echo "$o"; return 1; }
+    jq -er '.entries | arrays | last.itemId // ""' <<< "$o" 2> /dev/null || { echo "no outline in the reply"; return 1; }
+  else
+    [ -r "$3" ] || { echo "no transcript at $3"; return 1; }
+    jq -Rn '[inputs | fromjson? | select(.isSidechain != true and .isMeta != true and ((.type == "user" and .origin.kind != "task-notification" and ((.message.content | type) == "string" or any(.message.content[]?; .type != "tool_result"))) or (.attachment.type == "queued_command" and .attachment.commandMode != "task-notification")))] | length' "$3" 2> /dev/null || { echo "unreadable transcript $3"; return 1; }
+  fi
+}
+listed() { orca_json agent show "orca_session_id:$1" 2> /dev/null | jq -ec '.result | select((.places | length) > 0)' 2> /dev/null; }   # the agent, while Orca still shows it somewhere
+terminal_of() { orca_json terminal list --limit 1000 2> /dev/null | jq -er --argjson a "$1" '[$a.places[].paneKey | select(. != null)] as $k | [.result.terminals[] | ["\(.tabId):\(.leafId)", .recordedPaneKey] as $t | select(any($k[]; . as $p | $t | index([$p]))) | .handle] | if length == 1 then .[0] else empty end' 2> /dev/null; }   # $1 an `agent show` result: the one live terminal on its panes
+close_predecessor() {   # $1 Orca id, $2 its transcript, $3 delay in seconds: one verdict line; it closes only with every condition proven
+  local a kind before after by h o
+  { a="$(listed "$1")" && kind="$(jq -er '.kind | select(. == "chat" or . == "terminal")' <<< "$a")"; } || { echo "left open: Orca does not list it"; return 0; }
+  before="$(user_mark "$kind" "$1" "$2")" || { echo "left open: cannot read its messages: $before"; return 0; }
+  sleep "$3" || { echo "left open: the wait was interrupted"; return 0; }
+  by="$(cat "$(spool_dir "$run")/attended" 2> /dev/null)" || by=""
+  [ -n "$by" ] && [ "$by" != "$1" ] || { echo "left open: no successor on the attach record"; return 0; }
+  after="$(user_mark "$kind" "$1" "$2")" || { echo "left open: cannot read its messages: $after"; return 0; }
+  [ "$after" = "$before" ] || { echo "left open: the user wrote to it"; return 0; }
+  a="$(listed "$1")" || { echo "left open: Orca does not list it"; return 0; }
+  if [ "$kind" = chat ]; then o="$(orca_rpc agentSession.close "$1")" || { echo "left open: close failed: $o"; return 0; }
+  else h="$(terminal_of "$a")" || { echo "left open: no single terminal on its pane"; return 0; }
+    orca_json terminal close --terminal "$h" > /dev/null 2>&1 || { echo "left open: terminal close failed on $h"; return 0; }
+  fi
+  echo "closed ($kind), its transcript remains: $2"
+}
+if [ "$closing" = 1 ]; then   # #578: never fatal, and outside the hand-over itself
+  v="$(close_predecessor "$close_id" "$close_tx" "${COORD_CLOSE_DELAY_S:-900}")" || v=""; d="$(spool_dir "$run")"; v="${v%%$'\n'*}"
+  l="$(date '+%F %T') coordinator: predecessor session $close_id ${v:-left open: unexpected error}"; (umask 077; mkdir -p "$d"; printf '%s\n' "$l" >> "$d/loop.log") || true; echo "$l"; exit 0
 fi
 
 if [ "$stop" = 1 ] && [ -z "${ORCA_TERMINAL_HANDLE:-}" ]; then   # a chat session has no terminal to fence the loop from: run --stop in one that has a handle. Its shell stays open and Orca gives no exit status, so the status comes back through a file
@@ -287,6 +339,7 @@ sd="$(spool_dir "$run")"; errf="$(mktemp)"; hf="$sd/holder.$$"; trap 'died $? "$
 log() { local t; t="$(date '+%F %T')"; printf '%s coordinator: %s\n' "$t" "$*" >> "$lf" || true; printf '%s coordinator: %s\n' "${t#* }" "$*" || true; }
 warn() { local t; t="$(date '+%F %T')"; printf '%s coordinator: warning: %s\n' "$t" "$*" >> "$lf" || true; printf '%s: warning: %s\n' "${0##*/}" "$*" >&2 || true; }
 log "run $run, cap $cap, answer $answer${until:+, until $until}${prev:+ (was held by $prev)}"
+case "$answer" in attended) [ -z "$session" ] || record_attended "$(agent_in "$session")" ;; auto | away) record_attended "" ;; esac   # #578: with no --session, the chat's --wait owns the record
 [ "$answer" != attended ] || [ -z "${NOTIFY_WEBHOOK_URL:-}" ] || [ "$handover" = 1 ] || warn "NOTIFY_WEBHOOK_URL is not an http(s) URL: no hand-over to the webhook, and --until ends the loop"
 tel="$(telemetry)" || warn "telemetry $tel"   # #538: once per start, a heads-up only
 
@@ -723,7 +776,7 @@ while :; do
   tick=$((tick + 1)); yield
   if [ -n "$until" ] && [ $((($(now_min) - start + 1440) % 1440)) -ge "$budget" ]; then
     [ "$answer" = attended ] && [ "$handover" = 1 ] || { log "reached $until"; break; }
-    log "reached $until: switching to away, on this Run"; answer=away; until=""; mode=away; [ "$drain" = 0 ] || mode="$mode drain"; orig=(--answer away --cap "$cap"); [ "$drain" = 0 ] || orig+=(--drain); printf '%s %s\n' "$H" "$mode" > "$hf"   # #546: the session is no longer there, what waits goes to the webhook (what was handed over is in $sent)
+    log "reached $until: switching to away, on this Run"; answer=away; until=""; mode=away; record_attended ""; [ "$drain" = 0 ] || mode="$mode drain"; orig=(--answer away --cap "$cap"); [ "$drain" = 0 ] || orig+=(--drain); printf '%s %s\n' "$H" "$mode" > "$hf"   # #546: the session is no longer there, what waits goes to the webhook (what was handed over is in $sent)
   fi
   [ -z "${COORD_MAX_TICKS:-}" ] || [ "$tick" -le "$COORD_MAX_TICKS" ] || break
   autosync; fill

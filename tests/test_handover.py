@@ -1,12 +1,15 @@
 """coordinator.sh hand-over (WP7): the session takes the Run back (consumer_fenced), --stop, and who holds the Run."""
 import json
 import os
+import shlex
+import shutil
 import subprocess
 import threading
 import time
 from pathlib import Path
 
 import pytest
+from conftest import STUB
 from test_coordinator import C, arg, key, msg  # noqa: F401  (C is the shared fixture)
 
 SESSION = "term_session"
@@ -250,3 +253,100 @@ def test_a_replayed_worker_done_for_an_already_closed_issue_is_acked_without_lan
 def test_a_run_id_must_look_like_an_orca_run_id(C, bad):
     assert C.go(run_id=bad).returncode == 2
     assert C.go("--reply", "msg_q", "approve", run_id=bad).returncode == 2 and not C.stubs.calls("orca")
+
+
+RUNTIME = """const fs = require('fs')
+class RuntimeClient {
+  async call(method, params) {
+    fs.appendFileSync(process.env.STUB_DIR + '/rpc.log', method + ' ' + params.sessionId + '\\n')
+    if (method === process.env.RPC_FAIL) return { ok: false, error: { code: 'agent_session_refused' } }
+    const typed = fs.existsSync(process.env.STUB_DIR + '/typed')
+    return { ok: true, result: { entries: [{ itemId: 'u1' }, ...(typed ? [{ itemId: 'u2' }] : [])] } }
+  }
+}
+exports.RuntimeClient = RuntimeClient
+"""
+
+
+def entry(**kw):
+    return json.dumps({"type": "user", "isSidechain": False, "message": {"content": "hello"}, **kw}) + "\n"
+
+
+NOTIFICATION = entry(origin={"kind": "task-notification"})
+TOOL_RESULT = entry(message={"content": [{"type": "tool_result"}]})
+
+
+@pytest.fixture
+def closing(C, tmp_path, link_script):   # --close-after-attach against a fake Orca app: a real node stands in for Orca's binary, the runtime client module and the CLI are stubs
+    app = tmp_path / "Orca app/Contents"
+    (app / "Resources/bin").mkdir(parents=True)
+    (app / "MacOS").mkdir()
+    link_script(app / "MacOS/Orca", f'#!/bin/sh\n[ "$ELECTRON_RUN_AS_NODE" = 1 ] || exit 9\nexec {shlex.quote(shutil.which("node") or "node")} "$@"\n')
+    log, said = tmp_path / "t.jsonl", tmp_path / "state/run_t/attended"
+    log.write_text(entry())
+    said.parent.mkdir(parents=True, exist_ok=True)
+
+    def go(kind="chat", *, record="orca-new", module="cli/runtime/client.js", during="", listed=True, transcript=log, close_rc=0, launcher=False, **env):
+        bin_dir = app / "Resources/bin"
+        if launcher:   # no $ORCA_CLI_BIN_DIR: the app is found from the `orca` launcher on PATH, itself a link into it
+            (bin_dir / "orca").write_text(STUB)
+            (bin_dir / "orca").chmod(0o755)
+            (tmp_path / "stubs/bin/orca").unlink()
+            (tmp_path / "stubs/bin/orca").symlink_to(bin_dir / "orca")
+        if close_rc:
+            C.stubs.reply("orca.terminal_close", "boom", rc=close_rc)
+        if module:
+            m = app / "Resources/app.asar.unpacked/out" / module
+            m.parent.mkdir(parents=True, exist_ok=True)
+            m.write_text(RUNTIME)
+        if record:
+            said.write_text(f"{record}\n")
+        places = [{"paneKey": "tab:leaf", "kind": kind}] if listed else []
+        C.stubs.reply("orca.agent_show", json.dumps({"result": {"orcaSessionId": "orca-old", "kind": kind, "places": places}}))
+        C.stubs.reply("orca.terminal_list", json.dumps({"result": {"terminals": [{"handle": "term_other", "tabId": "tab", "leafId": "x"}, {"handle": "term_old", "tabId": "tab", "leafId": "leaf"}]}}))
+        (tmp_path / "during").write_text(during)   # what happens inside the delay: the sleep stub appends it to the transcript, and a chat gets a new message
+        link_script(tmp_path / "stubs/bin/sleep", '#!/bin/sh\necho "$1" > "$STUB_DIR/slept"; [ ! -s "$DURING" ] || { cat "$DURING" >> "$TYPED_IN"; : > "$STUB_DIR/typed"; }\n')
+        r = C.go("--close-after-attach", "orca-old", str(transcript), ORCA_TERMINAL_HANDLE="", ORCA_CLI_BIN_DIR="" if launcher else bin_dir, DURING=tmp_path / "during", TYPED_IN=log, **env)
+        rpc = tmp_path / "stubs/rpc.log"
+        closed = [ln for ln in (rpc.read_text().splitlines() if rpc.exists() else []) if ln.startswith("agentSession.close")]
+        closed += [arg(a, "--terminal") for a in C.calls("orca terminal close")]
+        assert not C.calls("orca orchestration run-use")   # it never takes the Run
+        return r, closed
+
+    return go
+
+
+@pytest.mark.parametrize(("module", "launcher"), [("cli/runtime/client.js", False), ("cli/runtime-client.js", False), ("cli/moved/elsewhere.js", False), ("cli/runtime/client.js", True)])
+def test_a_chat_predecessor_is_closed_after_the_delay_through_the_runtime_client_wherever_orca_put_it(closing, tmp_path, module, launcher):
+    r, closed = closing(module=module, launcher=launcher)
+    assert r.returncode == 0 and closed == ["agentSession.close orca-old"], r.stdout + r.stderr
+    assert (tmp_path / "stubs/slept").read_text() == "900\n"
+    assert r.stdout.count("\n") == 1 and "closed" in r.stdout and r.stdout in (tmp_path / "state/run_t/loop.log").read_text()
+
+
+def test_a_terminal_predecessor_is_closed_by_the_handle_on_its_pane_and_a_notification_is_no_user_message(closing):
+    r, closed = closing("terminal", during=NOTIFICATION + TOOL_RESULT)
+    assert r.returncode == 0 and closed == ["term_old"], r.stdout + r.stderr
+
+
+@pytest.mark.parametrize(("kw", "why"), [
+    pytest.param({"record": ""}, "no successor", id="never-attached"),
+    pytest.param({"record": "orca-old"}, "no successor", id="only-itself-attached"),
+    pytest.param({"during": entry()}, "user wrote", id="chat-got-a-message"),
+    pytest.param({"kind": "terminal", "during": entry()}, "user wrote", id="terminal-got-a-message"),
+    pytest.param({"kind": "terminal", "during": json.dumps({"type": "attachment", "attachment": {"type": "queued_command", "commandMode": "prompt"}}) + "\n"}, "user wrote", id="terminal-got-a-queued-message"),
+    pytest.param({"kind": "terminal", "transcript": "/nonexistent"}, "no transcript", id="no-transcript"),
+    pytest.param({"module": ""}, "no runtime client module", id="module-gone"),
+    pytest.param({"RPC_FAIL": "agentSession.close"}, "agent_session_refused", id="chat-close-refused"),
+    pytest.param({"kind": "terminal", "close_rc": 1}, "terminal close failed", id="terminal-close-failed"),
+    pytest.param({"listed": False}, "does not list it", id="already-gone"),
+])
+def test_the_predecessor_is_left_open_with_one_line_on_any_doubt_or_failure(closing, kw, why):
+    r, closed = closing(**kw)
+    assert r.returncode == 0 and r.stdout.count("\n") == 1 and "left open" in r.stdout and why in r.stdout, r.stdout + r.stderr
+    assert closed == (["term_old"] if "close_rc" in kw else ["agentSession.close orca-old"] if "RPC_FAIL" in kw else [])   # only a close that was tried
+
+
+@pytest.mark.parametrize("args", [["orca-old"], ["../x", "/t.jsonl"], []])
+def test_close_after_attach_refuses_bad_arguments(C, args):
+    assert C.go("--close-after-attach", *args, ORCA_TERMINAL_HANDLE="").returncode == 2 and not C.stubs.calls("orca")
