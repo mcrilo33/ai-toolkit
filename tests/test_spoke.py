@@ -403,7 +403,7 @@ def test_a_second_provider_account_runs_on_its_own_directory_and_keychain_key_al
     declaring(repo, local)
     (tmp_path / "keychain/MY_ITEM").write_text("key-of-mine\n")
     home = agents["HOME"]
-    inherited = {**dict.fromkeys(PICK_THE_ACCOUNT, "zz-probe-9"), "MISTRAL_API_KEY": "zz-probe-9", "VIBE_HOME": "/zz-probe-9", "VIBE_PROVIDERS": "zz-probe-9", "AI_TOOLKIT_DIR": "/zz-probe-9"}
+    inherited = {**dict.fromkeys(PICK_THE_ACCOUNT, "zz-probe-9"), "MISTRAL_API_KEY": "zz-probe-9", "VIBE_HOME": "/zz-probe-9", "VIBE_PROVIDERS": "zz-probe-9", "vibe_providers": "zz-probe-9", "AI_TOOLKIT_DIR": "/zz-probe-9"}
     r = run([AGENT, "mistral-vibe", *args, "--agent", "auto-approve"], cwd=repo.root, **inherited, **agents)
     assert r.returncode == 0 and stubs.calls("vibe") == [["--agent", "auto-approve"]], r.stderr
     got = stubs.env("vibe") + "\n"
@@ -426,7 +426,11 @@ def test_a_second_provider_account_runs_on_its_own_directory_and_keychain_key_al
     ("spoke", VIBE, [], "spoke worktree"),
     ("linked", VIBE, [], "linked worktree"),
     ("unsynced", VIBE, ["--account", "work"], "not listed"),
-], ids=["unlisted", "malformed", "no-directory", "no-item", "empty-item", "shared-item", "price-cap", "price-cap-equals", "no-opt-in", "spoke", "linked", "unsynced"])
+    ("main", VIBE + "PROVIDER_MISTRAL_VIBE_KEY_VAR=MISTRAL_API_KEY \n", [], "not a variable name"),   # a trailing space: bash would print name=value, the key
+    ("main", VIBE + "PROVIDER_MISTRAL_VIBE_HOME_VAR=VIBE-HOME\n", [], "not a variable name"),
+    ("main", VIBE + 'PROVIDER_MISTRAL_VIBE_SCRUB="MISTRAL_API_KEY, VIBE_*"\n', [], "not a variable name or prefix"),   # one bad entry would silently end the scrub
+], ids=["unlisted", "malformed", "no-directory", "no-item", "empty-item", "shared-item", "price-cap", "price-cap-equals", "no-opt-in", "spoke", "linked", "unsynced",
+        "bad-key-var", "bad-home-var", "bad-scrub"])
 def test_the_generic_launcher_refuses_and_never_substitutes_an_account(run, stubs, repo, tmp_path, agents, where, local, args, why):
     if where != "unsynced":
         declaring(repo, local)
@@ -441,14 +445,16 @@ def test_the_generic_launcher_refuses_and_never_substitutes_an_account(run, stub
 def test_without_an_account_list_the_generic_launcher_leaves_the_environment_alone(run, stubs, repo, agents, project):
     if project != "unsynced":
         declaring(repo)
-    r = run([AGENT, "mistral-vibe", "-p"], cwd=repo.root, MISTRAL_API_KEY="zz-own-key", VIBE_HOME="/zz-own", **agents)
+    r = run([AGENT, "mistral-vibe", "-p"], cwd=repo.root, MISTRAL_API_KEY="zz-own-key", VIBE_HOME="/zz-own", AI_TOOLKIT_DIR="/inherited", **agents)
     got = stubs.env("vibe") + "\n"
     assert r.returncode == 0 and stubs.calls("vibe") == [["-p"]] and "MISTRAL_API_KEY=zz-own-key\n" in got and "VIBE_HOME=/zz-own\n" in got, r.stderr
+    assert "AI_TOOLKIT_DIR" not in got   # a session without guards never inherits the mark of one that has them
 
 
-def test_an_unknown_agent_is_refused(run, repo, agents):
-    r = run([AGENT, "nope"], cwd=repo.root, **agents)
-    assert r.returncode != 0 and "unknown agent" in r.stderr
+@pytest.mark.parametrize("agent,env,why", [("nope", {}, "unknown agent"), ("mistral-vibe", {"MISTRAL_VIBE_REAL": AGENT}, "resolves to this script")], ids=["unknown", "itself"])
+def test_an_unknown_agent_or_a_binary_that_is_the_launcher_is_refused(run, repo, agents, agent, env, why):
+    r = run([AGENT, agent], cwd=repo.root, **env, **agents)
+    assert r.returncode != 0 and why in r.stderr, r.stderr
 
 
 def test_a_provider_defined_in_the_local_env_alone_needs_no_code(run, stubs, repo, tmp_path, agents, link_script):
@@ -470,6 +476,8 @@ def test_a_claude_account_drops_every_other_providers_variables_and_needs_its_ow
     other = {"MISTRAL_API_KEY": "zz-probe-9", "VIBE_HOME": "zz-probe-9", "VIBE_PROVIDERS": "zz-probe-9"}
     assert run([SPOKE, "--account", "client"], cwd=repo.root, **other, **env).returncode == 0 and "zz-probe-9" not in stubs.env("claude")
     assert run([SPOKE], cwd=repo.root, CLAUDE_ACCOUNTS="", **other, **env).returncode == 0 and "MISTRAL_API_KEY=zz-probe-9\n" in stubs.env("claude")   # no list: as before
+    gone = run([SPOKE], cwd=repo.root, CLAUDE_ACCOUNTS="gone", **env)
+    assert gone.returncode != 0 and f"CLAUDE_CONFIG_DIR={env['HOME']}/.claude-gone claude auth login" in gone.stderr   # the command that makes it usable
     (tmp_path / "none.env").write_text("")
     r = run([SPOKE], cwd=repo.root, AI_TOOLKIT_ENV=tmp_path / "none.env", **env)
     assert r.returncode != 0 and "PROVIDER_CLAUDE_" in r.stderr and len(stubs.calls("claude")) == 2   # never a session whose scrub list is empty
@@ -482,3 +490,5 @@ def test_the_generic_launcher_hands_an_agent_with_its_own_launcher_to_it(run, st
     argv = stubs.calls("claude")[0]
     assert r.returncode == 0 and argv[-3:] == ["--settings", COORD_SETTINGS(tk), "-p"], r.stderr   # the guards ride along, after the account's user MCP list
     assert f"CLAUDE_CONFIG_DIR={env['HOME']}/.claude-client\n" in stubs.env("claude")
+    r = run([AGENT, "claude", "-p"], cwd=repo.root, PROVIDER_CLAUDE_LAUNCHER="", FEATURE_SESSIONS=1, **env)
+    assert r.returncode != 0 and "LAUNCHER" in r.stderr and len(stubs.calls("claude")) == 1   # an emptied field never starts claude without its guards
