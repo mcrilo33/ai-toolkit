@@ -39,7 +39,8 @@ else
 fi
 echo "ok. Dispatch launches spokes through $here/bin/claude-spoke (terminal create --command)."
 echo "For every session of your own to have the toolkit guards (a synced project's hooks), set Orca > Settings > Agents > Claude command = $here/bin/claude-spoke: one path for all projects, plain claude in an unsynced one. A session not started through it has no guards."
-# Any other agent (a descriptor with no launcher of its own, ai-toolkit.env) reaches a project's accounts through the generic launcher.
+# Any other agent (a descriptor with no launcher of its own: ai-toolkit.env, or the target repo's local env) reaches a project's accounts through the generic launcher.
+[ -z "$root" ] || _load_env_file "$root/.ai-toolkit/ai-toolkit.local.env"
 for v in $(compgen -v PROVIDER_); do
   case "$v" in *_CLI) ;; *) continue ;; esac
   id="${v#PROVIDER_}"; id="$(printf '%s' "${id%_CLI}" | tr 'A-Z_' 'a-z-')"
