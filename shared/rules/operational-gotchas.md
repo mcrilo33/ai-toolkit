@@ -70,11 +70,11 @@ unavoidable, `git worktree remove --force <literal path>` it in the same step th
 
 Where interactive 2-step reauthentication is enforced, gcloud tokens expire and a refresh fails in a non-interactive shell with `Reauthentication failed. cannot prompt during non-interactive execution`. When that happens, or when `gcloud auth print-access-token --quiet` fails before a GCP task, start the verification-code flow yourself, always as `gcloud auth login --update-adc --no-launch-browser` (add `--account=<account>` where the machine holds several accounts). Without `--no-launch-browser` the browser is redirected to `localhost:8085` on the machine that runs gcloud, a dead end (`ERR_CONNECTION_REFUSED`) when the user validates from another machine, or when the browser resolves `localhost` to `::1` and gcloud listens only on `127.0.0.1`. `--update-adc` refreshes the Python ADC in the same flow. A background Bash call has no stdin, so feed the code through a named pipe, with every path written literally:
 
-1. Leave only one prompt live: list older logins with `LC_ALL=C pgrep -fl 'auth login'` and `kill` each gcloud one by its PID.
+1. Leave only one prompt live: list older logins with `LC_ALL=C pgrep -fl 'auth login'` and `kill` by PID each process running `gcloud.py auth login` (not the shell wrapping it, which would leave gcloud alive, nor a `gh` or `claude` login).
 2. `mkfifo <scratchpad>/gcloud-<attempt>.pipe` (a new name per attempt), then in one background call (`run_in_background`, long timeout) run `gcloud auth login --update-adc --no-launch-browser < <scratchpad>/gcloud-<attempt>.pipe > <scratchpad>/gcloud-<attempt>.log 2>&1`.
 3. In a second call hold the pipe open with `nohup sleep 1800 > <scratchpad>/gcloud-<attempt>.pipe &`, wait a few seconds and read the URL from the log.
 4. In a chat session, give the user the URL as a link and ask for the code: do not ask them to run the command, and do not poll until the code arrives. A spoke sends one `ask` carrying the URL, and the reply carries the code (`approve with: code <code>`, `solo-cycle`).
-5. While the login process is still running (else the write blocks: restart the flow), `echo '<code>' > <scratchpad>/gcloud-<attempt>.pipe`, check `gcloud auth print-access-token --quiet`, then carry on.
+5. While the login process is still running (else the write blocks: restart the flow), `echo '<code>' > <scratchpad>/gcloud-<attempt>.pipe`, wait for the background call to finish (gcloud still has to exchange the code), check `gcloud auth print-access-token --quiet`, then carry on.
 
 No code within about 10 minutes means the login was not validated: in a chat session, say so; a spoke restarts the flow and re-asks with the fresh URL (`solo-cycle`).
 
