@@ -79,10 +79,14 @@ security add-generic-password -a "$USER" -s ai-toolkit-mistral-vibe-work -w   # 
 
 Then `MISTRAL_VIBE_ACCOUNTS=work` and `FEATURE_SESSIONS=1` in the project's local env. With one listed account, `PROVIDER_MISTRAL_VIBE_KEYCHAIN` may name an existing item; with two or more it must contain `{account}`, so two accounts never share a key.
 
-**Launching.** Orca's command for the agent (Settings > Agents) is `<toolkit>/bin/agent-spoke mistral-vibe` (`install.sh` prints it). Orca passes no `--account` (1.4.282 takes no extra agent arguments for Vibe, and only `--model`, `--effort` and `--add-dir` for Claude), so a chat, an `orca agent launch --agent mistral-vibe` or an automation takes the **first listed** account: the list order is the switch.
+**Launching.** Orca's command for the agent (Settings > Agents) is `<toolkit>/bin/agent-spoke mistral-vibe` (`install.sh` prints it). Orca passes no `--account` (1.4.282 takes no extra agent arguments for Vibe, and only `--model`, `--effort` and `--add-dir` for Claude), so an `orca agent launch --agent mistral-vibe` or an automation takes the **first listed** account: the list order is the switch.
+On 1.4.282 Vibe has no structured session, so it cannot open as a chat: `--surface chat` is refused (`agent_launch_surface_unavailable`) and only terminal and headless launches work. Headless (`-p`) Vibe offers no `ask_user_question`, so an automation that needs a chat surface or question cards stays on Claude.
 An automation changes agent with `orca automations edit <id> --provider mistral-vibe --extra-agent-args=` (a bot automation: `--agent`; Claude's extra arguments are cleared). Orca refuses `--model` for Vibe: its model is the one in `config.toml`.
 On a command line or in a script: `<toolkit>/bin/agent-spoke mistral-vibe --account work -p "..." --max-turns 10`.
 A price cap fires only when the account's `config.toml` has real token prices (at 0 every run costs 0.0), so `--max-price` is refused until a machine empties `PROVIDER_MISTRAL_VIBE_NOCAP`.
+
+**Skills.** Vibe (3.1.0) looks for them in the `skill_paths` of its `config.toml`, in a trusted project's `.vibe/skills` and `.agents/skills`, in `~/.vibe/skills` (`$VIBE_HOME/skills`, linked into each account), in `~/.agents/skills`, and among its builtin `vibe:*` ones.
+It reads neither `~/.claude/skills` nor a project's `.claude/skills`: a Claude skill is visible to Vibe only once linked into one of those directories, or when its directory is listed in `skill_paths`.
 
 **No guards outside Claude.** The toolkit's hooks are Claude's, Vibe has no lifecycle hooks, and Orca starts it with `--agent auto-approve` by default: every tool runs unprompted. So in a synced project `agent-spoke` starts such an agent only as a feature session (`FEATURE_SESSIONS=1`, main checkout; a spoke or linked worktree is refused), and in an unsynced one it is the plain CLI. The cycle (dispatch, workers, review, land) stays on Claude.
 
