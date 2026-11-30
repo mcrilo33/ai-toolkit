@@ -398,7 +398,7 @@ redispatch() {   # $1 = max rounds, $2 = spec, $3 = why blocked once the rounds 
 }
 
 drain_replies() {   # send the queued human replies as the bound consumer. Dropped: a malformed body, a question seen answered, one open_q no longer lists (its dispatch is not live, a permission request past the relay's 540 s),
-  local f id body q pend kind oq oqok=1 out tries code   # or (page not full) unknown, or a send that failed COORD_REPLY_TRIES times (its count is line 2 of the spool file). Kept and retried: a failed send under the bound, or an id the full inbox page does not show (it may be older than the page)
+  local f id body q pend kind oq oqok=1 out tries code shown lc='^(approve with: +[Cc]ode:?[[:space:]]+)[^[:space:]]+(.*)$'   # or (page not full) unknown, or a send that failed COORD_REPLY_TRIES times (its count is line 2 of the spool file). Kept and retried: a failed send under the bound, or an id the full inbox page does not show (it may be older than the page)
   ls "$sd/replies"/* > /dev/null 2>&1 || return 0
   pend="$(pending)" || return 0; oq="$(open_q)" || oqok=0   # Orca silent on the live workers: open_q keeps everything, as here
   for f in "$sd/replies"/*; do
@@ -415,10 +415,10 @@ drain_replies() {   # send the queued human replies as the bound consumer. Dropp
       if jq -e --arg i "$id" '(.answered | index($i)) != null or (.truncated | not)' <<< "$pend" > /dev/null; then warn "reply to $id dropped: no such unanswered question"
       else warn "reply to $id kept: the inbox page is truncated and does not show that question"; continue; fi
     elif out="$(orca_mutate orchestration reply --run "$run" --from "$H" --id "$id" --body "$body" 2> /dev/null)"; then
-      log "gate $id answered by the human: $body"
+      shown="$body"; [[ ! $body =~ $lc ]] || shown="${BASH_REMATCH[1]}<redacted>${BASH_REMATCH[2]}"; log "gate $id answered by the human: $shown"   # a login code goes to the worker only, never to a log or a comment (the repo may be public)
       if ctx "$(pj "$q" dispatchId)"; then
-        if [ "$kind" = perm ]; then comment "$issue" "Permission answered by the human: $body (tool: $(tool_of "$(question_of "$q")"))"; else comment "$issue" "Gate answered by the human: $body"; fi
-        orca_json worktree set --worktree "path:$wtp" --comment "gate answered by the human: ${body:0:60}" > /dev/null 2>&1 || warn "cannot update the worktree comment"
+        if [ "$kind" = perm ]; then comment "$issue" "Permission answered by the human: $body (tool: $(tool_of "$(question_of "$q")"))"; else comment "$issue" "Gate answered by the human: $shown"; fi
+        orca_json worktree set --worktree "path:$wtp" --comment "gate answered by the human: ${shown:0:60}" > /dev/null 2>&1 || warn "cannot update the worktree comment"
       fi
     else
       tries="$(sed -n 2p "$f")"; [[ $tries =~ ^[0-9]+$ ]] || tries=0; tries=$((tries + 1)); code="$(jq -r '.error.code // empty' <<< "$out" 2> /dev/null)" || code=""
