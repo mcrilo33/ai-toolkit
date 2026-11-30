@@ -209,7 +209,7 @@ def test_a_finished_land_human_round_is_presented_as_two_levels_with_a_three_opt
     ("skills/solo-cycle/SKILL.md", ["only the human can do", "never escalate", "restart the flow", "fresh URL or device code", "gcloud auth login --no-launch-browser", "approve with: code <code>"]),
     ("rules/operational-gotchas.md", ["aws sso login", "aws sts get-caller-identity", "through its `ask`", "No code within about 10 minutes", "a spoke restarts the flow",
                                     "gcloud auth login --update-adc --no-launch-browser", "localhost:8085", "mkfifo", "pgrep -fl 'auth login'", "approve with: code <code>"]),
-    ("skills/coordinate/SKILL.md", ["never tells the worker to \"escalate\"", "goes back verbatim", "approve with: code <code>", "operational-gotchas", "never as `done`", "nothing to pass back"]),
+    ("skills/coordinate/SKILL.md", ["never tells the worker to \"escalate\"", "goes back verbatim", "approve with: code <code>", "operational-gotchas", "never as `done`", "nothing to pass back", "never a lasting secret or token", "add `code ` to a bare one"]),
     ("skills/solo-cycle/SKILL.md", ["grep -m1 '^SPEND_APPROVE_USD='", "never `Read` or `cat`"]),
     ("agents/bug-scoper.md", ["grep -m1 '^UPSTREAM_REPO='", "grep -m1 '^DISPATCH_LABEL='", "never `Read` or `cat`"]),
     ("agents/followup-scoper.md", ["grep -m1 '^UPSTREAM_REPO='", "grep -m1 '^DISPATCH_LABEL='", "never `Read` or `cat`"]),
