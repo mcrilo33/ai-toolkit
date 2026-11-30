@@ -85,8 +85,8 @@ An automation changes agent with `orca automations edit <id> --provider mistral-
 On a command line or in a script: `<toolkit>/bin/agent-spoke mistral-vibe --account work -p "..." --max-turns 10`.
 A price cap fires only when the account's `config.toml` has real token prices (at 0 every run costs 0.0), so `--max-price` is refused until a machine empties `PROVIDER_MISTRAL_VIBE_NOCAP`.
 
-**Skills.** Vibe (3.1.0) looks for them in the `skill_paths` of its `config.toml`, in a trusted project's `.vibe/skills` and `.agents/skills`, in `~/.vibe/skills` (`$VIBE_HOME/skills`, linked into each account), in `~/.agents/skills`, and among its builtin `vibe:*` ones.
-It reads neither `~/.claude/skills` nor a project's `.claude/skills`: a Claude skill is visible to Vibe only once linked into one of those directories, or when its directory is listed in `skill_paths`.
+**Skills.** Vibe (3.1.0) looks for them in the `skill_paths` of its `config.toml`, in a trusted project's `.vibe/skills` and `.agents/skills`, in `~/.vibe/skills` (`$VIBE_HOME/skills`, linked into each account), in `~/.agents/skills`, among its builtin `vibe:*` ones, and in its plugins.
+It reads neither `~/.claude/skills` nor a project's `.claude/skills`: a Claude skill kept there becomes visible to Vibe once linked into one of those skill directories, or when the folder that holds it (for example `~/.claude/skills`) is listed in `skill_paths`.
 
 **No guards outside Claude.** The toolkit's hooks are Claude's, Vibe has no lifecycle hooks, and Orca starts it with `--agent auto-approve` by default: every tool runs unprompted. So in a synced project `agent-spoke` starts such an agent only as a feature session (`FEATURE_SESSIONS=1`, main checkout; a spoke or linked worktree is refused), and in an unsynced one it is the plain CLI. The cycle (dispatch, workers, review, land) stays on Claude.
 
