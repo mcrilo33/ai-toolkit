@@ -335,14 +335,18 @@ def test_reply_refuses_a_bad_message_id_or_body_and_a_missing_run(C, tmp_path): 
         assert C.go(*args).returncode == 2 and not C.spooled("msg_q") and not C.spooled("../x") and not (tmp_path / "state/run_t/requests").exists(), args
 
 
-@pytest.mark.parametrize("body", ["revise: use tmp", "approve with: use tmp"])
-def test_a_queued_reply_is_sent_as_the_bound_consumer_deleted_and_commented_on_the_issue(C, body):
+@pytest.mark.parametrize("body, shown", [("revise: use tmp", "revise: use tmp"), ("approve with: use tmp, keep exit code 2", "approve with: use tmp, keep exit code 2"),
+                                         ("approve with: code 4/0Aci-abc_9", "approve with: code <redacted>")])   # a login code reaches the worker only: the issue is public
+def test_a_queued_reply_is_sent_as_the_bound_consumer_deleted_and_commented_on_the_issue(C, tmp_path, body, shown):
     C.inbox(["msg_q"], noticed=["msg_q"])   # Orca's notice is no reply: the question is still open
     C.spool("msg_q", body)
     assert C.go().returncode == 0
     rep = C.calls("orca orchestration reply")[0]
     assert (arg(rep, "--id"), arg(rep, "--body"), arg(rep, "--run"), arg(rep, "--from")) == ("msg_q", body, "run_t", "term_c")
-    assert not C.spooled("msg_q") and "use tmp" in C.calls("gh issue comment")[0][-1]
+    assert not C.spooled("msg_q") and C.calls("gh issue comment")[0][-1] == f"Gate answered by the human: {shown}"
+    assert arg(C.calls("orca worktree set")[-1], "--comment") == f"gate answered by the human: {shown[:60]}"
+    log = (tmp_path / "state/run_t/loop.log").read_text()
+    assert f"gate msg_q answered by the human: {shown}\n" in log and ("4/0Aci" in log) == ("4/0Aci" in shown)
 
 
 def test_a_reply_for_an_unknown_or_already_answered_question_is_dropped_and_a_failed_one_stays_queued(C):
