@@ -71,7 +71,7 @@ def C(stubs, repo, run, tmp_path, monkeypatch, link_script):
         return {"dispatchId": d, "taskId": f"task_{d}", "dispatchStatus": "failed", "agentTerminalHandle": None, "resource": None, "lastFailure": "Agent startup blocked: agent-trust-workspace",
                 "projection": {"liveness": {"verdict": "exited"}, "stage": {"detail": "agent_readiness"}, "resource": {"state": "absent", "reason": "not_materialized"}}}
 
-    def show(silent=0, wait=False, beat=None, born=None, frac=False, obs=None, noterm=False, raw=None, tool=None, ended=False, bg=None, d="ctx_1", n=None, rn=None):   # worker-show: the newest terminal output `silent` minutes old, an optional heartbeat `beat` minutes old, agentWait set when the agent waits on a human-only prompt; frac = fractional seconds in the timestamps, obs "null"/"missing" = no observation, noterm = no terminal, raw = the reply verbatim; tool = a tool call (the newest transcript message, read by worker-read) has run for that many minutes (ended: that call already returned its result, the turn is over); bg = the worker's turn ended that many minutes ago and Orca's background-wait escalation (20 minutes after the turn end) was recorded (#555); d = the dispatch, n / rn = the worker-show / worker-read call this reply answers (None: every call), for a sweep over several workers
+    def show(silent=0, wait=False, beat=None, born=None, frac=False, obs=None, noterm=False, raw=None, tool=None, ended=False, bg=None, d="ctx_1", n=None, rn=None):   # worker-show: the newest terminal output `silent` minutes old, an optional heartbeat `beat` minutes old, agentWait set when the agent waits on a human-only prompt; frac = fractional seconds in the timestamps, obs "null"/"missing" = no observation, noterm = no terminal, raw = the reply verbatim; tool = a tool call (the newest transcript message, read by worker-read) has run for that many minutes (ended: that call already returned its result, the turn is over); bg = the worker's turn ended that many minutes ago on a background task that still runs, as Orca's worker-show reports it (#586); d = the dispatch, n / rn = the worker-show / worker-read call this reply answers (None: every call), for a sweep over several workers
         def ago(m):
             return int(time.time()) - m * 60   # whole seconds, like the loop's `date +%s`: a fractional stamp reads a second younger, so an age exactly at a bound could floor one minute low
 
@@ -84,10 +84,9 @@ def C(stubs, repo, run, tmp_path, monkeypatch, link_script):
             reply["observation"] = None
         if noterm:
             reply["terminal"] = None
-        stubs.reply("orca.orchestration_worker_show", raw if raw is not None else json.dumps({"result": reply}), n=n)
         if bg is not None:
-            (tmp_path / "state/run_t/bgwait").mkdir(parents=True, exist_ok=True)
-            (tmp_path / "state/run_t/bgwait" / d).write_text(f"{int(time.time() - max(bg - 20, 0) * 60)}\n")
+            reply["projection"] = {"stage": {"activity": "working", "backgroundWait": {"since": ago(bg) * 1000, "commands": ["make eval"]}}}
+        stubs.reply("orca.orchestration_worker_show", raw if raw is not None else json.dumps({"result": reply}), n=n)
         if tool is not None:
             call = {"role": "tool", "blocks": [{"type": "tool-result"}], "timestamp": ago(tool) * 1000} if ended else {"role": "assistant", "blocks": [{"type": "tool-call", "name": "Bash"}], "timestamp": ago(tool) * 1000}
             stubs.reply("orca.orchestration_worker_read", json.dumps({"result": {"source": "transcript", "sourceExact": True, "transcript": {"messages": [call]}}}), n=rn)
@@ -479,35 +478,6 @@ def test_a_needs_input_finished_or_background_wait_escalation_alone_is_logged_an
     r = C.go(**ACCOUNTS)
     assert r.returncode == 0 and left_alive(C) and f"#1: {line}" in r.stdout and not C.calls("gh issue comment")
     assert not relaunches(C) and not (tmp_path / "state/run_t/exhausted").exists()
-    assert (tmp_path / "state/run_t/bgwait/ctx_1").exists() == (reason == "background-wait")   # recorded for the sweep, which bounds the wait
-
-
-def test_a_repeated_background_wait_escalation_keeps_the_first_record_so_the_shield_stays_bounded(C, tmp_path):
-    (tmp_path / "state/run_t/bgwait").mkdir(parents=True)
-    (tmp_path / "state/run_t/bgwait/ctx_1").write_text("1000\n")
-    C.mail([msg("escalation", "msg_stop", stopReason="background-wait")])
-    assert C.go().returncode == 0 and (tmp_path / "state/run_t/bgwait/ctx_1").read_text() == "1000\n"
-
-
-@pytest.mark.parametrize("silent, replaced", [(22, True), (60, False)])   # output newer than the recorded wait's turn end: a second background task in the same dispatch, its wait is its own; silent since then: a repeat of the same wait, the bound stays
-def test_a_background_wait_escalation_replaces_the_record_only_when_the_worker_showed_life_since(C, tmp_path, silent, replaced):
-    rec = tmp_path / "state/run_t/bgwait/ctx_1"
-    rec.parent.mkdir(parents=True)
-    old = int(time.time()) - 40 * 60
-    rec.write_text(f"{old}\n")   # an escalation 40 minutes ago: the wait is 60 minutes old
-    C.workers(C.row()); C.show(silent=silent)
-    C.mail([msg("escalation", "msg_stop", stopReason="background-wait")])
-    assert C.go().returncode == 0 and left_alive(C) and (abs(int(rec.read_text()) - time.time()) < 60) == replaced and (int(rec.read_text()) == old) == (not replaced)
-
-
-@pytest.mark.parametrize("orca_up", [True, False])   # Orca not answering the worker list: no record is pruned, so a hiccup never clears a shield
-def test_a_background_wait_record_of_a_dispatch_that_ended_is_removed_by_the_sweep_only_when_orca_listed_the_live_workers(C, tmp_path, orca_up):
-    C.workers(C.row()); C.show(silent=1, bg=21)
-    (tmp_path / "state/run_t/bgwait/ctx_9").write_text(f"{int(time.time())}\n")
-    if not orca_up:
-        C.stubs.reply("orca.orchestration_worker_list", "boom", rc=1)
-    C.go("--cap", "0", **SWEEP)
-    assert (tmp_path / "state/run_t/bgwait/ctx_9").exists() != orca_up and (tmp_path / "state/run_t/bgwait/ctx_1").exists()
 
 
 @pytest.mark.parametrize("held", [True, False])   # the loop handed the plan over (exit 3), or answer.sh approved it: the #488 sequence
@@ -681,7 +651,7 @@ def relaunches(C):
 
 def test_a_worker_that_exited_without_worker_done_is_relaunched_once_on_the_nth_empty_wait(C):
     assert re.search(r"COORD_SWEEP_EVERY:-2\}", (V2 / "scripts/coordinator.sh").read_text())   # the defaults, read rather than waited for: a sweep every 2nd empty wait (~10 min), the idle bound 21 minutes
-    assert re.search(r"BGWAIT_DELAY_MIN=20\b", (V2 / "scripts/coordinator.sh").read_text()) and "COORD_IDLE_MIN:-$((BGWAIT_DELAY_MIN + 1))}" in (V2 / "scripts/coordinator.sh").read_text()   # the idle bound is Orca's escalation delay + 1: the bgwait record exists before a sweep may judge a worker idle (#561)
+    assert "COORD_IDLE_MIN:-21}" in (V2 / "scripts/coordinator.sh").read_text()
     C.workers(C.row(lv="exited"), C.unstarted())   # a failed-start row with no resource is in the Run: rounds() skips it, it is neither fatal nor a spent round
     C.go("--cap", "1", COORD_MAX_TICKS=1, COORD_SWEEP_EVERY=2)   # no sweep at the first empty wait
     assert not C.stubs.calls("dispatch.sh")
@@ -691,13 +661,13 @@ def test_a_worker_that_exited_without_worker_done_is_relaunched_once_on_the_nth_
 
 IDLE = [   # (case, its worker-show): alive, silent past COORD_IDLE_MIN with nothing that shows life
     ("failed-turn", {}),   # silent past the 21-minute bound after a failed turn
-    ("at-the-bound", {"silent": 21}),   # silent exactly at the bound, no bgwait record, no tool call: the first minute a sweep may judge it idle
+    ("at-the-bound", {"silent": 21}),   # silent exactly at the bound, no background wait, no tool call: the first minute a sweep may judge it idle
     ("heartbeat-frac", {"beat": 25, "frac": True}),   # the same, the heartbeat carrying fractional seconds
     ("dispatched-frac", {"born": 25, "frac": True}),   # ... or dispatchedAt
     ("tool-result", {"tool": 25, "ended": True}),   # the newest transcript message is a tool result, not a call in flight: silence alone decides
     ("tool-past-bound", {"tool": 200}),   # a tool call running past the 90-minute bound shields nothing: no unbounded shield
     ("bgwait-past-bound", {"silent": 95, "bg": 95}),   # a background wait past the 90-minute bound shields nothing either (#555)
-    ("bgwait-stale", {"bg": 60}),   # the worker showed life 25 minutes ago, after its turn ended 60 minutes ago: the record is stale, silence alone decides
+    ("bgwait-bound-from-turn-end", {"silent": 25, "bg": 95}),   # the bound counts from the turn end Orca reports, not from the last output: later life does not extend it
 ]
 
 
@@ -728,17 +698,19 @@ HEALTHY = [   # (case, its workers' rows, its live worker's worker-show; past = 
     ("just-dispatched", [{}], {"silent": 40, "born": 1}),   # just (re)dispatched: the old terminal output is not the new worker's silence
     ("tool-call", [{}], {"silent": 25, "tool": 25, "past": True}),   # silent for 25 minutes inside one tool call (a long build): active, not idle
     ("long-tool-call", [{}], {"silent": 40, "tool": 80, "past": True}),   # ... still under the tool-call bound
-    ("background-task", [{}], {"silent": 40, "bg": 40, "past": True}),   # turn ended, its own background task runs (an eval round's judge passes): under the same bound, activity (#555)
+    ("background-task", [{}], {"silent": 40, "bg": 40}),   # turn ended, its own background task runs (an eval round's judge passes): under the same bound, activity (#555), read from Orca with no escalation (#586) and no transcript read
     ("under-bound", [{}], {"silent": 14}),   # silent, but under the bound
-    ("before-escalation", [{}], {"silent": 16}),   # a turn ended on a background task 16 minutes ago: no bgwait record yet (Orca escalates at 20), no tool call in flight; a sweep must not relaunch it (#561)
-    ("still-before-escalation", [{}], {"silent": 20}),   # ... still before the escalation can have been recorded
+    ("background-task-first-judged", [{}], {"silent": 21, "bg": 21}),   # ... at the first minute a sweep may judge it idle
+    ("background-task-near-bound", [{}], {"silent": 89, "bg": 89}),   # ... and at the last minute under the bound
+    ("background-task-later-output", [{}], {"silent": 22, "bg": 26}),   # output 4 minutes after the turn end, no new turn: the wait still shields (host #504, #586)
+    ("just-under-bound", [{}], {"silent": 20}),   # silent, one minute under the bound
     ("under-bound-prompt", [{}], {"silent": 14, "wait": True}),   # ... also with a proved human-only prompt
     ("gate", [{}], {"silent": 40, "gate": True}),   # waiting on an open gate or permission question
     ("unreadable", [{}], {"silent": 40, "raw": "not json"}),   # worker-show unreadable: the age is unknown, so the worker is neither relaunched nor blocked idle
 ]
 
 
-@pytest.mark.parametrize("cases", [HEALTHY[:8], HEALTHY[8:]], ids=["first-half", "second-half"])   # two sweeps: one sweep over all fifteen nears the per-test time limit
+@pytest.mark.parametrize("cases", [HEALTHY[:9], HEALTHY[9:]], ids=["first-half", "second-half"])   # two sweeps: one sweep over all seventeen nears the per-test time limit
 def test_a_sweep_leaves_a_settled_worker_a_live_relaunch_and_every_healthy_worker_alone(C, cases):
     rows, wts, gates, reads, tools = [], [], [], 0, 0   # the sweep reads each live worker not at a gate in list order (worker-show call n), and the transcript of each one past the bound (worker-read call rn)
     for k, (_, rs, shown) in enumerate(cases, 1):
@@ -884,6 +856,7 @@ def test_a_loop_whose_run_was_taken_back_exits_and_closes_its_own_pane(C, tmp_pa
     (True, {"wait": True}, r"silent (29|30)m, waits on a prompt"),   # verdict, activity and silence: a stuck worker is told from a working one
     (False, {"wait": True}, r"silent (29|30)m, waits on a prompt"),   # False: no --run, the Run is Orca's current one
     (True, {"tool": 30}, r"silent (29|30)m, tool call running (29|30)m$"),   # a worker inside one long tool call is not the same line as a stuck one
+    (True, {"wait": True, "bg": 30}, r"silent (29|30)m, waits on a prompt"),   # a background wait reported too: the human-only prompt is still named
 ])
 def test_status_prints_the_run_workers_and_unanswered_questions_with_their_reply_command_and_changes_nothing(C, given, shown, line):
     C.inbox(["msg_q"], answered=["msg_a"], noticed=["msg_q", "msg_a"]); C.show(silent=30, **shown)
