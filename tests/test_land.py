@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import subprocess
 
@@ -184,6 +185,36 @@ def test_ci_that_never_finishes_times_out_without_merging(L):
     r = L.go("9")
     assert r.returncode == 4 and "timed out" in r.stderr
     no_side_effects(L, before)
+
+
+def check_runs(L, runs):   # the per-commit check-runs endpoint: the stub keys a reply by `gh.<arg1>_<arg2>`, the second argument being the URL
+    key = re.sub(r"[^A-Za-z0-9_]", "_", f"api_repos/{{owner}}/{{repo}}/commits/{L.tip}/check-runs?per_page=100")
+    L.stubs.reply(f"gh.{key}", json.dumps({"total_count": len(runs), "check_runs": runs}))
+
+
+def test_a_green_commit_whose_run_the_filtered_listing_misses_lands_from_its_check_runs(L):
+    L.stubs.reply("gh.run_list", "[]")
+    check_runs(L, [{"status": "completed", "conclusion": c, "details_url": "https://github.com/o/r/actions/runs/7/job/1"} for c in ("success", "skipped", "neutral")])
+    r = L.go("9")
+    assert r.returncode == 0 and "timed out" not in r.stderr
+    assert main_sha(L) == L.tip
+    assert [t[:2] for t in L.trail() if t[:2] == ("gh", "api")]
+
+
+def test_a_red_check_run_the_filtered_listing_misses_refuses_and_relays_the_digest_of_the_run_parsed_from_its_details_url(L):
+    L.stubs.reply("gh.run_list", "[]")
+    check_runs(L, [{"status": "completed", "conclusion": "success", "details_url": "https://github.com/o/r/actions/runs/5/job/1"},
+                   {"status": "completed", "conclusion": "failure", "details_url": "https://github.com/o/r/actions/runs/77/job/2"},
+                   {"status": "completed", "conclusion": "timed_out", "details_url": "https://github.com/o/r/actions/runs/77/job/3"},
+                   {"status": "completed", "conclusion": "failure", "details_url": "https://ci.example.com/build/9"},
+                   {"status": "completed", "conclusion": "failure", "details_url": None}])   # no run id to parse: the plain refusal
+    L.stubs.reply("gh.run_view", run_log("test", "pytest", ["FAILED tests/test_a.py::test_x - assert 1 == 2"]))
+    before = main_sha(L)
+    r = L.go("9")
+    assert r.returncode == 4 and "CI is red" in r.stderr and "timed out" not in r.stderr
+    no_side_effects(L, before)
+    assert "CI_FAILURE: FAILED tests/test_a.py::test_x - assert 1 == 2" in digest_of(r)
+    assert [t for t in L.trail() if t[:3] == ("gh", "run", "view")] == [("gh", "run", "view", "77", "--log-failed")]
 
 
 def test_main_moved_merges_main_on_the_spoke_and_checks_the_merged_tip(L):
