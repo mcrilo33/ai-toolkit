@@ -166,7 +166,7 @@ ci_poll() {   # 0 once the runs for $1 have settled (ci_state = green|red), 1 wh
   local o runs
   runs="$(gh run list --commit "$1" --json databaseId,status,conclusion,url)" || runs="[]"
   [ "$(jq 'length' <<< "$runs" 2> /dev/null)" != 0 ] || runs="$(gh api "repos/{owner}/{repo}/commits/$1/check-runs?per_page=100" 2> /dev/null | jq -e '   # the filtered listing can omit a finished run for hours; the per-commit endpoint does not
-    [.check_runs[] | {status, conclusion, databaseId: (.details_url // "" | capture("/actions/runs/(?<i>[0-9]+)")? | .i)}]' 2> /dev/null)" || runs="[]"
+    [.check_runs[] | {status, conclusion, databaseId: ((.details_url // "" | capture("/actions/runs/(?<i>[0-9]+)")? | .i) // null)}]' 2> /dev/null)" || runs="[]"
   o="$(jq -r '
     def ok: .conclusion == "success" or .conclusion == "skipped" or .conclusion == "neutral";
     (if length == 0 or any(.[]; .status != "completed") then "pending" elif all(.[]; ok) then "green" else "red" end),
