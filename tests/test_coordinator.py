@@ -1118,6 +1118,11 @@ def test_attended_tells_the_session_nothing_for_a_routine_approval_with_a_warnin
     assert sent(C) == [] and C.calls("orca worktree set")
 
 
+def spool_events(tmp_path, *lines):
+    (tmp_path / "state/run_t").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "state/run_t/events").write_text("".join(f"{n} {t}\n" for n, t in lines))
+
+
 def info(text):   # the one line the loop types for an event: fixed text and the loop's own ids, never a worker's words
     return f"[coordinator loop] info: {text}. Relay it in one line, no card, no bell."
 
@@ -1144,15 +1149,21 @@ def test_an_auto_loop_records_and_types_no_event(C, tmp_path):
     assert C.go("--answer", "auto").returncode == 0 and events(tmp_path) is None and not C.calls("orca terminal send")
 
 
-@pytest.mark.parametrize(("args", "env", "live", "lines"), [
-    pytest.param((), {"COORD_MAX_TICKS": 3}, False, ["idle"], id="idle-once-across-wakes"),
-    pytest.param(("--drain",), {"COORD_MAX_TICKS": 3}, False, ["idle", "drained"], id="drain-ends-the-loop"),
-    pytest.param((), {"COORD_MAX_TICKS": 3}, True, [], id="a-live-worker-is-not-idle"),
+@pytest.mark.parametrize(("args", "live", "marked", "lines", "idle_after"), [
+    pytest.param((), False, False, ["idle"], True, id="idle-once-across-wakes"),
+    pytest.param(("--drain",), False, False, ["idle", "drained"], True, id="drain-ends-the-loop"),
+    pytest.param((), True, False, [], False, id="a-live-worker-is-not-idle"),
+    pytest.param((), False, True, [], True, id="a-restarted-loop-does-not-say-idle-again-for-a-Run-that-stayed-idle"),
+    pytest.param((), True, True, [], False, id="a-live-worker-ends-the-idle-state"),
 ])
-def test_the_move_into_idle_is_one_event_not_one_per_wake_and_a_drain_adds_drained(C, tmp_path, args, env, live, lines):
+def test_the_move_into_idle_is_one_event_not_one_per_wake_or_per_restart_and_a_drain_adds_drained(C, tmp_path, args, live, marked, lines, idle_after):
     C.workers(*([C.row()] if live else []))   # a live worker, or none; nothing is ready (dispatch --next exits 3)
-    assert sent(C, *args, COORD_SWEEP_EVERY=99, **env) == [info(t) for t in lines]
-    assert events(tmp_path) == ("".join(f"{n} {t}\n" for n, t in enumerate(lines, 1)) or None)
+    if marked:
+        spool_events(tmp_path, (1, "idle"))   # an earlier loop said so: its marker survives the restart
+        (tmp_path / "state/run_t/idle").write_text("")
+    assert sent(C, *args, COORD_SWEEP_EVERY=99, COORD_MAX_TICKS=3) == [info(t) for t in lines]
+    assert events(tmp_path) == ("".join(f"{n} {t}\n" for n, t in enumerate(lines, 1 + marked)) if lines else ("1 idle\n" if marked else None))
+    assert (tmp_path / "state/run_t/idle").exists() == idle_after
 
 
 def test_a_wake_that_dispatches_the_last_ready_issue_is_not_idle(C, tmp_path):
@@ -1513,15 +1524,17 @@ def transcript(tmp_path, *turns, config="home/.claude", partial=""):   # the cal
     (d / "sid.jsonl").write_text("\n".join([*rows, '{"type": "user"}', partial]))
 
 
-def spool_events(tmp_path, *lines):
-    (tmp_path / "state/run_t").mkdir(parents=True, exist_ok=True)
-    (tmp_path / "state/run_t/events").write_text("".join(f"{n} {t}\n" for n, t in lines))
-
-
 def test_wait_prints_an_event_recorded_after_it_started_as_an_info_line_with_its_cursor(C, tmp_path, link_script):
     link_script(tmp_path / "stubs/bin/sleep", f"#!/bin/bash\nprintf '1 landed #10\\n' > {tmp_path}/state/run_t/events\n")   # the loop records it while the watcher sleeps
     r = watched(C, ([], []), ([], []))
     assert r.returncode == 0 and r.stdout.splitlines() == ["info: landed #10", "i:1"]
+
+
+def test_wait_ignores_a_malformed_cursor_and_still_prints_the_next_event(C, tmp_path, link_script):
+    spool_events(tmp_path, (1, "landed #10"))
+    link_script(tmp_path / "stubs/bin/sleep", f"#!/bin/bash\nprintf '1 landed #10\\n2 idle\\n' > {tmp_path}/state/run_t/events\n")
+    r = watched(C, ([], []), ([], []), seen="i:1x")   # a typo in the token: the cursor starts at the last event, as with no token
+    assert r.returncode == 0 and r.stdout.splitlines() == ["info: idle", "i:2"]
 
 
 @pytest.mark.parametrize(("seen", "polls", "out"), [

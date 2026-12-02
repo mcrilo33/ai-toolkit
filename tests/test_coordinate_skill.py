@@ -169,6 +169,8 @@ def test_an_info_line_is_relayed_in_one_line_with_no_card_bell_or_notification_a
     assert "`#10 landed`" in para and "`Run idle: nothing ready, no live worker`" in para and "one line" in para
     assert "no card, no bell, no `PushNotification` and no sound" in para
     assert "re-arms `--wait` with `--seen '<ids still waiting> i:<n>'`" in para and "auto and away" in para
+    chat = SKILL[SKILL.index("**Chat session.**"):].split("\n")[0]   # a decision exit prints the cursor too: the re-arm after any exit carries it, or an event recorded since is skipped
+    assert "Re-arm `--wait --seen '<ids still waiting> i:<n>'`" in chat and "the last `i:<n>` any exit printed" in chat and "same `--seen`" not in chat
     assert "Never show a heartbeat, a land" not in SKILL and "Never show a heartbeat" in SKILL   # the sentence is narrowed, not dropped
     assert "exits 0 printing the id of a new decision first, else `info: <event>`" in SKILL   # the watcher's other exit is documented where it is armed (the bash comment: section() stops at its first #)
 
