@@ -217,6 +217,18 @@ def test_a_red_check_run_the_filtered_listing_misses_refuses_and_relays_the_dige
     assert [t for t in L.trail() if t[:3] == ("gh", "run", "view")] == [("gh", "run", "view", "77", "--log-failed")]
 
 
+@pytest.mark.parametrize("url", ["https://ci.example.com/build/9", None])
+def test_a_failing_check_run_without_an_actions_run_id_still_refuses_with_no_digest_to_fetch(L, url):
+    L.stubs.reply("gh.run_list", "[]")
+    check_runs(L, [{"status": "completed", "conclusion": "success", "details_url": "https://github.com/o/r/actions/runs/5/job/1"},
+                   {"status": "completed", "conclusion": "failure", "details_url": url}])
+    before = main_sha(L)
+    r = L.go("9")
+    assert r.returncode == 4 and "CI is red" in r.stderr
+    no_side_effects(L, before)
+    assert not [t for t in L.trail() if t[:3] == ("gh", "run", "view")] and not r.stdout
+
+
 def test_main_moved_merges_main_on_the_spoke_and_checks_the_merged_tip(L):
     moved = L.other_push("from_main.txt")
     r = L.go("9")
