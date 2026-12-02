@@ -1529,11 +1529,11 @@ def test_wait_prints_an_event_recorded_after_it_started_as_an_info_line_with_its
     assert r.returncode == 0 and r.stdout.splitlines() == ["info: landed #10", "i:1"]
 
 
-def test_wait_prints_its_cursor_after_a_decision_even_before_the_loop_recorded_any_event(C, tmp_path, link_script):
-    r = watched(C, ([], []), (["msg_a"], []))   # no events file yet: i:0, so the first event recorded before the re-arm is still printed by the next watcher
+def test_wait_prints_its_cursor_after_a_decision_even_before_the_loop_recorded_any_event(C, tmp_path):
+    r = watched(C, ([], []), (["msg_a"], []))   # no events file yet: the exit prints i:0
     assert r.returncode == 0 and r.stdout.splitlines() == ["msg_a", "i:0"]
-    link_script(tmp_path / "stubs/bin/sleep", f"#!/bin/bash\nprintf '1 idle\\n' > {tmp_path}/state/run_t/events\n")
-    r = watched(C, ([], []), ([], []), seen="i:0")
+    spool_events(tmp_path, (1, "idle"))   # the first event, recorded between that exit and the re-arm: i:0 makes the next watcher print it (without the cursor it would start at 1 and stay silent)
+    r = watched(C, ([], []), seen="i:0")
     assert r.returncode == 0 and r.stdout.splitlines() == ["info: idle", "i:1"]
 
 
