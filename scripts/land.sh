@@ -2,7 +2,7 @@
 # land.sh [--local-gate] [--review] [--dispatch D] [--cleanup-only | --merged] <issue>: land one finished spoke (06 section 4 steps 11-14).
 # LOCAL_GATE=1 (env or local env file) means --local-gate, for callers that pass no flags (the coordinator).
 # Run it from the main checkout, on BASE_BRANCH. Gate on the EXACT tip that will be merged: CI (`gh run list --commit`)
-# or, before cutover, --local-gate = $CHECK_CMD in the spoke worktree on the merged tip. Main moved -> merge it on the
+# (the per-commit check-runs endpoint when that listing is empty: it can omit a finished run) or, before cutover, --local-gate = $CHECK_CMD in the spoke worktree on the merged tip. Main moved -> merge it on the
 # spoke, push, gate again. Then ff main, push, close the issue, delete the branch, release the worker, remove the worktree.
 # --cleanup-only finishes close/delete/release/rm idempotently for an issue already on main (after exit 6). If the worktree
 # is already gone, name it with --branch <b> [--tip <sha>] (tip defaults to origin/<b>): the landed check stays, worker/worktree steps are skipped.
@@ -163,11 +163,14 @@ else [ "$(git rev-parse -q --verify "refs/remotes/origin/$branch" || true)" = "$
 # --- review (WP2 hook point), then the merge-and-gate loop
 ci_state=""; ci_red=""
 ci_poll() {   # 0 once the runs for $1 have settled (ci_state = green|red), 1 while none exist yet or any is still running; ci_red = the ids of the completed runs that are not green
-  local o
-  o="$(gh run list --commit "$1" --json databaseId,status,conclusion,url | jq -r '
+  local o runs
+  runs="$(gh run list --commit "$1" --json databaseId,status,conclusion,url)" || runs="[]"
+  [ "$(jq 'length' <<< "$runs" 2> /dev/null)" != 0 ] || runs="$(gh api "repos/{owner}/{repo}/commits/$1/check-runs?per_page=100" 2> /dev/null | jq -e '   # the filtered listing can omit a finished run for hours; the per-commit endpoint does not
+    [.check_runs[] | {status, conclusion, databaseId: (.details_url // "" | capture("/actions/runs/(?<i>[0-9]+)")? | .i)}]' 2> /dev/null)" || runs="[]"
+  o="$(jq -r '
     def ok: .conclusion == "success" or .conclusion == "skipped" or .conclusion == "neutral";
     (if length == 0 or any(.[]; .status != "completed") then "pending" elif all(.[]; ok) then "green" else "red" end),
-    (.[] | select(.status == "completed" and (ok | not)) | .databaseId)')" || o=pending
+    ([.[] | select(.status == "completed" and (ok | not)) | .databaseId | select(. != null)] | unique[])' <<< "$runs")" || o=pending
   ci_state="${o%%$'\n'*}"; ci_red="${o#"$ci_state"}"
   [ "$ci_state" != pending ]
 }
