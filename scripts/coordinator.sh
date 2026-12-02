@@ -15,7 +15,7 @@
 # --answer away (#543, needs NOTIFY_WEBHOOK_URL and no --session; a loop started with no --answer is away when it is set, else auto; --position prints the position of the loop holding the Run): attended's decisions with no session to type into: a plan the loop leaves open, a permission request and a blocked issue are each POSTed to the webhook as ids only (never a worker's text), at least once: a failed POST (curl -m 5) is one warning and is sent again at the next wake until delivered or the decision is answered. Answers come back through --reply and --dispatch.
 # Hand-over (#546, attended with a valid NOTIFY_WEBHOOK_URL): a decision still unanswered after HANDOVER_PERMISSION_S (a permission request) or HANDOVER_PLAN_S (a plan, a blocked issue) is POSTed like away's, with position attended and handed_over true, and listed in the spool file `handed`: --status shows it on one line, --wait and the typed line skip it. --until then switches to away on the same Run (without a valid webhook it ends the loop).
 # `Land: human` issue (#511): each worker_done is a round report, never landed: the issue gets a "Round finished" comment carrying it, the worktree stays, and while no worker runs on it the round is a decision (--status, --wait). --dispatch <n> '<guidance>' starts the next round (a task titled "#<n> round", which rounds() counts from); the land is the footer set to `Land: auto` and --dispatch <n> 'address: send worker_done again'.
-# --run R --wait [--seen '<ids>'] (a chat session, #473): needs no terminal, writes only the attach record (below); polls every COORD_WATCH_SEC (5) and exits 0 printing the id of a decision that was not waiting when it started (nor in --seen), by notify_queue's rule; a failed read retries.
+# --run R --wait [--seen '<ids>'] (a chat session, #473): needs no terminal, writes only the attach record (below); polls every COORD_WATCH_SEC (5) and exits 0 printing the id of a decision that was not waiting when it started (nor in --seen), by notify_queue's rule; a failed read retries. Attended, it also exits 0 printing `info: <event>` (#588: landed #n, awaiting main #n, idle, drained; ids only, from the loop's $sd/events spool, one line per event, numbered) when no decision is new, then `i:<n>`, its cursor: pass it back in --seen ('<ids> i:<n>') and no event is printed twice or lost between two watchers.
 # Context hand-over (#574): after that id, and in --status, one line `context: <N>k tokens: hand over now (Handover)` once the calling Claude session ($CLAUDE_CODE_SESSION_ID, its transcript's last main-thread usage) is past COORD_HANDOVER_TOKENS (200000); unknown prints nothing. Then, when Orca names that session, `predecessor: <orca session id> <transcript path>`. Old session (#578): the spool file `attended` holds the attending session's Orca id, written here only (--wait; a loop start answering attended with --session; auto and away remove it); --status shows it as `attended by:`. --run R --close-after-attach <id> <transcript>, run by the successor: after COORD_CLOSE_DELAY_S (900) it closes session <id> only if that record names another session and the user wrote nothing to <id> meanwhile; any doubt or failure is one line, exit 0, the session left open. A close is one-way.
 # Hand-over (/coordinate skill): run-use from another terminal always succeeds and FENCES the old holder, whose blocked `check --wait` returns
 # consumer_fenced at once: the loop exits 0 ("taken back by <handle>"), never retries or acks (the batch replays to the new holder). --stop = take
@@ -221,24 +221,28 @@ if [ "$status" = 1 ] || [ -n "$show_id" ]; then   # read-only: the Run, its live
   exit 0
 fi
 
+evlast() { local n; n="$(tail -n 1 "$(spool_dir "$run")/events" 2> /dev/null | cut -d' ' -f1)" || n=0; [[ $n =~ ^[0-9]+$ ]] && echo "$n" || echo 0; }   # the number of the loop's last event, 0 = none
 watch_queue() {   # $1 poll number: one look at the queue (#473). Sets $found to the id of a decision that is new since the last look, by notify_queue's rule (a permission request always; the rest only when nothing seen is still waiting). Status 1 = nothing new or a read failed: a failed read learns nothing, it is no empty baseline
   local all="" i k f b first=1 now=""; lm="$(live_hold ne "")" || lm=""
   if [ "$bok" = 0 ] || [ $(($1 % ${COORD_WATCH_GH_EVERY:-12})) -eq 0 ]; then b="$(blocked_q | cut -f1 | sed 's/^/b:/')" || return 1; f="$(round_q | cut -f1 | sed 's/^/f:/')" || return 1; bids="$b"$'\n'"$f"; bok=1; fi   # gh is read every COORD_WATCH_GH_EVERY polls, not every poll
   all="$(queue_ids | tr '\n' ' ')" || return 1
   for f in "$(spool_dir "$run")/requests"/*; do [ ! -f "$f" ] || case "$(sed -n 2p "$f")" in "" | "waiting: "*) ;; *) all="$all r:${f##*/} " ;; esac; done   # a dispatch request refused for a reason the human must act on; one that only waits (named(): "waiting: ") starts on its own
   all=" $all"; for f in "$(spool_dir "$run")/replies"/*; do [ ! -f "$f" ] || all="${all/ [qp]:${f##*/} / }"; done   # a decision answered with --reply stays open in Orca until the loop's next wake: it is no longer waiting
-  if [ -z "$started" ]; then started=1; seen="$all"; [ "$seen_given" = 0 ] || { seen=""; for i in $all; do case " $seen_arg " in *" ${i#?:} "*) seen="$seen$i " ;; esac; done; }; fi
+  if [ -z "$started" ]; then started=1; [ -n "$evc" ] || evc="$(evlast)"; seen="$all"; [ "$seen_given" = 0 ] || { seen=""; for i in $all; do case " $seen_arg " in *" ${i#?:} "*) seen="$seen$i " ;; esac; done; }; fi
   for i in $seen; do case "$i" in f:*) continue ;; esac; case " $all " in *" $i "*) first=0 ;; esac; done   # a round kept for later is parked, it must not silence the next wake
   for i in $all; do case "$i" in p:*) case " $seen " in *" $i "*) ;; *) found="${i#?:}"; return 0 ;; esac ;; esac; done   # a permission request first: it expires in 9 minutes
   for i in $all; do k="${i%%:*}"; [ "$k" != q ] || ! by_loop "${i#?:}" x || continue; now="$now$i "   # a plan the loop still answers is not a decision
     case " $seen " in *" $i "*) continue ;; esac; [ "$first" = 1 ] || continue; first=0
     found="${i#?:}"; return 0
-  done; seen="$now"; return 1
+  done; seen="$now"
+  f="$(spool_dir "$run")/events"; [ ! -r "$f" ] || while read -r en et; do   # #588: no new decision: the next event past the cursor, the loop's own ids
+    [[ $en =~ ^[0-9]+$ ]] && [ "$en" -gt "$evc" ] || continue; evc="$en"; found="info: ${et//[^A-Za-z0-9_ #-]/}"; return 0
+  done < "$f"; return 1
 }
 if [ "$watch" = 1 ]; then   # no terminal handle, never binds the Run, writes only the attach record: a chat session has no terminal to type into, so its background watcher exits (printing the id) when a decision arrives
-  started=""; seen=""; found=""; bids=""; bok=0
+  started=""; seen=""; found=""; bids=""; bok=0; evc=""; for n in $seen_arg; do case $n in i:[0-9]*) evc="${n#i:}" ;; esac; done   # the event cursor rides in --seen as i:<n>
   { me="$(orca_self)" && record_attended "$me"; } || true   # #578: this session attends now
-  for ((n = 0; n < ${COORD_WATCH_MAX:-100000000}; n++)); do ! watch_queue "$n" || { echo "$found"; handover_line; exit 0; }; sleep "${COORD_WATCH_SEC:-5}"; done; exit 1
+  for ((n = 0; n < ${COORD_WATCH_MAX:-100000000}; n++)); do ! watch_queue "$n" || { echo "$found"; [ "$(evlast)" = 0 ] || echo "i:$evc"; handover_line; exit 0; }; sleep "${COORD_WATCH_SEC:-5}"; done; exit 1
 fi
 
 ORCA_RPC_JS='const [mod, method, sessionId] = process.argv.slice(1); const out = (s, rc) => process.stdout.write(s, () => process.exit(rc));
@@ -331,9 +335,14 @@ died() {   # the EXIT trap, $1 = the exit status, $2 = the last command: every e
   [ "$1" != 0 ] || orca_json terminal close --terminal "$H" > /dev/null 2>&1 || true   # a normal exit leaves a dead shell in this pane (Start types the command into a login shell); any other status keeps it, it holds the die text
 }
 sd="$(spool_dir "$run")"; errf="$(mktemp)"; hf="$sd/holder.$$"; trap 'died $? "$BASH_COMMAND"' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; (umask 077; mkdir -p "$sd"); lf="$sd/loop.log"; rm -f "$sd/held" "$sd/landing" "$sd/handed"; printf '%s %s\n' "$H" "$mode" > "$hf"
+[ ! -f "$sd/events" ] || { tail -n 200 "$sd/events" > "$sd/events.t" && mv "$sd/events.t" "$sd/events"; }   # the events keep their numbers across loops: a watcher's cursor stays valid
 [ ! -f "$lf" ] || { tail -n 200 "$lf" > "$lf.t" && mv "$lf.t" "$lf"; }   # the loop's own record, kept when its pane is gone: the last 200 lines of the earlier loops, then this one's; written before the pane (a closed pty fails the print)
 log() { local t; t="$(date '+%F %T')"; printf '%s coordinator: %s\n' "$t" "$*" >> "$lf" || true; printf '%s coordinator: %s\n' "${t#* }" "$*" || true; }
 warn() { local t; t="$(date '+%F %T')"; printf '%s coordinator: warning: %s\n' "$t" "$*" >> "$lf" || true; printf '%s: warning: %s\n' "${0##*/}" "$*" >&2 || true; }
+event() {   # #588: $1 text, a non-decision the attended session is told of in one line (landed #n, awaiting main #n, idle, drained: the loop's own ids, never worker text): numbered in $sd/events (the --wait watcher reads it) and typed into a terminal session. auto and away record none
+  [ "$answer" = attended ] || return 0; local n; n="$(tail -n 1 "$sd/events" 2> /dev/null | cut -d' ' -f1)" || n=0; [[ $n =~ ^[0-9]+$ ]] || n=0
+  printf '%s %s\n' $((n + 1)) "$1" >> "$sd/events" || true; tell i "$1" || true
+}
 log "run $run, cap $cap, answer $answer${until:+, until $until}${prev:+ (was held by $prev)}"
 case "$answer" in attended) [ -z "$session" ] || record_attended "$(agent_in "$session")" ;; auto | away) record_attended "" ;; esac   # #578: with no --session, the chat's --wait owns the record
 [ "$answer" != attended ] || [ -z "${NOTIFY_WEBHOOK_URL:-}" ] || [ "$handover" = 1 ] || warn "NOTIFY_WEBHOOK_URL is not an http(s) URL: no hand-over to the webhook, and --until ends the loop"
@@ -524,8 +533,8 @@ on_done() {
   landing; out="$(RUN="$run" "$LAND_CMD" --review "$issue" 2>&1)" || rc=$?
   printf '%s\n' "$out"; last="$(tail -n 1 <<< "$out")"
   case $rc in
-    0) log "#$issue landed" ;;
-    7) log "#$issue: $([ "$main_kind" != integration ] || echo "on $BASE_BRANCH, ")awaiting merge into $MAIN_BRANCH ($(sed -n 's/^PR: //p' <<< "$out" | tail -n 1))" ;;
+    0) log "#$issue landed"; event "landed #$issue" ;;
+    7) log "#$issue: $([ "$main_kind" != integration ] || echo "on $BASE_BRANCH, ")awaiting merge into $MAIN_BRANCH ($(sed -n 's/^PR: //p' <<< "$out" | tail -n 1))"; event "awaiting main #$issue" ;;
     3) bl="$(sed -n 's/^BLOCKER: //p' <<< "$out" | awk '{ printf "%s(%d) %s", (NR > 1 ? " " : ""), NR, $0 }')"   # no blocker lines = no usable verdict: nothing the worker could address
        if [ -n "$bl" ]; then redispatch 2 "address: the independent review requested changes. Fix each blocker test-first, push, then send worker_done again. Blockers: $bl" "review still rejects after 2 rounds"
        else block "the independent review gave no usable verdict"; fi ;;
@@ -535,8 +544,8 @@ on_done() {
            redispatch 1 "address: the land was refused ($last). Fix it on your branch (merge origin/$BASE_BRANCH and resolve conflicts, or fix the failing checks), push, then send worker_done again.${bl:+ CI failure: $bl}" "$last" ;;
       esac ;;
     6) if [ -z "$br" ]; then block "landed, but Orca gives no branch for worktree $wtp, so cleanup cannot name it (finish with land.sh --cleanup-only --branch <name> $issue); blocked so the still-open issue is not dispatched again"
-       else landing; RUN="$run" "$LAND_CMD" --cleanup-only --branch "$br" --tip "$(git rev-parse HEAD)" --dispatch "$disp" "$issue" \
-         || [ $? = 7 ] || block "landed, but cleanup is incomplete (finish with land.sh --cleanup-only $issue); blocked so the still-open issue is not dispatched again"; fi ;;
+       else landing; cr=0; RUN="$run" "$LAND_CMD" --cleanup-only --branch "$br" --tip "$(git rev-parse HEAD)" --dispatch "$disp" "$issue" || cr=$?
+         case $cr in 0) event "landed #$issue" ;; 7) event "awaiting main #$issue" ;; *) block "landed, but cleanup is incomplete (finish with land.sh --cleanup-only $issue); blocked so the still-open issue is not dispatched again" ;; esac; fi ;;
     *) block "land.sh exited $rc: $last" ;;
   esac; rm -f "$sd/landing"
   case $rc in 0 | 6 | 7) triage "$out" "$(jq -r '.body // ""' <<< "$1")" || true ;; esac   # landed: what is left over goes to the scopers, after the land's own work
@@ -625,20 +634,21 @@ named() {   # the queued dispatch requests (coordinator.sh --dispatch), ahead of
   done
 }
 fill() {   # dispatch ready issues until $cap workers are live; ready=0 once --next finds nothing
-  local live n rc i out; ready=1
+  local live n rc i out nd=0; ready=1
   if multi_account && ! free_account "$run" > /dev/null; then [ -n "${acc_wait:-}" ] || log "every account of CLAUDE_ACCOUNTS (${CLAUDE_ACCOUNTS}) is exhausted (usage limit): nothing is dispatched until a reset (a wrong record: rm $sd/exhausted/*)"; acc_wait=1; return 0; fi
   acc_wait=""; named
   live="$(wl | nlive)" || return 0   # Orca did not answer: nothing is dispatched on a guess, the next wake tries again
   for ((i = live; i < cap; i++)); do
     n="$(RUN="$run" "$DISPATCH_CMD" --next --dry-run)" && rc=0 || rc=$?
     case $rc in 0) ;; 3) ready=0; break ;; *) warn "dispatch --next failed ($rc)"; break ;; esac
-    if out="$(RUN="$run" "$DISPATCH_CMD" "$n" 2>&1)"; then log "dispatched #$n"
+    if out="$(RUN="$run" "$DISPATCH_CMD" "$n" 2>&1)"; then log "dispatched #$n"; nd=$((nd + 1))
     else   # may have left a half-made worktree behind: remove it and park the issue
       rc=$?; warn "dispatch #$n failed: $out"; yield; rm_wt "$n"
       [ "$rc" != 4 ] || exit 1   # the repo root is not trusted by Claude (the warning above says how): no issue is at fault, and every other dispatch would fail the same way
       issue="$n"; disp=""; wtp=""; block "dispatch failed: $(tail -n 1 <<< "$out")"
     fi
   done
+  if [ "$ready" = 0 ] && [ $((live + nd)) -eq 0 ]; then [ "$was_idle" = 1 ] || event idle; was_idle=1; else was_idle=0; fi   # #588: the move into idle, once: nothing ready and no live worker
 }
 sweep() {   # a worker without worker_done whose process exited (and was not relaunched), or that is alive but silent for COORD_IDLE_MIN minutes: one relaunch, then blocked
   local d age how open r tcall waited
@@ -700,9 +710,9 @@ pr_sweep() {   # the PR of each issue awaiting its merge into MAIN_BRANCH (heade
   done <<< "$rows"
 }
 tell() {   # $1 kind (p|q|b|h = a finished issue held|r = a dropped reply), $2 id: one fixed line typed into the session's terminal, never text a worker wrote (it lands in an agent's prompt); no --session = nothing to send
-  [ -n "$session" ] || return 0; local kind=plan id txt; case "$1" in p) kind="permission request" ;; b) kind="blocked issue" ;; h) kind="finished issue held" ;; f) kind="finished round" ;; r) kind=reply ;; esac; id="$(LC_ALL=C tr -cd 'A-Za-z0-9_-' <<< "$2")"
-  txt="new decision waiting: $kind $id. Read it whole, present it with one recommendation, then ring."; [ "$1" != r ] || txt="reply to $id was dropped after repeated send failures: its question may still be open, present it again."
-  orca_json terminal send --terminal "$session" --text "[coordinator loop] $txt" --enter > /dev/null 2>&1 || { warn "cannot tell the session ($kind $2)$([ "$1" = r ] || [ "$1" = h ] || [ "$1" = f ] || echo ': retried at the next wake')"; return 1; }
+  [ -n "$session" ] || return 0; local kind=plan id txt keep='A-Za-z0-9_-'; case "$1" in p) kind="permission request" ;; b) kind="blocked issue" ;; h) kind="finished issue held" ;; f) kind="finished round" ;; r) kind=reply ;; i) kind=event; keep='A-Za-z0-9_ #-' ;; esac; id="$(LC_ALL=C tr -cd "$keep" <<< "$2")"   # i = #588: an event of the loop's own (landed #n, idle), no decision
+  txt="new decision waiting: $kind $id. Read it whole, present it with one recommendation, then ring."; [ "$1" != i ] || txt="info: $id. Relay it in one line, no card, no bell."; [ "$1" != r ] || txt="reply to $id was dropped after repeated send failures: its question may still be open, present it again."
+  orca_json terminal send --terminal "$session" --text "[coordinator loop] $txt" --enter > /dev/null 2>&1 || { warn "cannot tell the session ($kind $2)$([ "$1" = r ] || [ "$1" = h ] || [ "$1" = f ] || [ "$1" = i ] || echo ': retried at the next wake')"; return 1; }
 }
 post() {   # $1 event, $2 issue, $3 message id (none for blocked): ONE POST of ids to NOTIFY_WEBHOOK_URL. The body is built from ids only (a worker's text never enters it) and the URL goes in through a config file descriptor: in no argv, log, comment or warning
   local body rc=0; [ -n "${nwo:-}" ] || nwo="$(gh repo view --json nameWithOwner -q .nameWithOwner 2> /dev/null)" || nwo=""; [ -n "$nwo" ] || { warn "webhook: cannot read the repository name, retried at the next wake"; return 1; }
@@ -755,7 +765,7 @@ autosync() {   # at a wake, where no land, dispatch or answer is under way: sync
   log "toolkit $tv0 -> $now: re-exec"; rm -f "$errf"   # the EXIT trap does not run on exec; holder.$$ stays valid, the pid is the same
   exec bash "$here/coordinator.sh" ${orig[@]+"${orig[@]}"} --run "$run"   # --run last wins: a loop started without one keeps the Run it created
 }
-tick=0; empties=0; seen=""; sent=" "; bseen=" "; bids=""; bdirty=1; held=""; if ids="$(open_q | jq -r .id | tr '\n' ' ')"; then held=" $ids"; tr ' ' '\n' <<< "$ids" | sed '/^$/d' > "$sd/held"; fi; start="$(now_min)"; budget=0
+tick=0; empties=0; was_idle=0; seen=""; sent=" "; bseen=" "; bids=""; bdirty=1; held=""; if ids="$(open_q | jq -r .id | tr '\n' ' ')"; then held=" $ids"; tr ' ' '\n' <<< "$ids" | sed '/^$/d' > "$sd/held"; fi; start="$(now_min)"; budget=0
 [ -z "$until" ] || budget=$(((($(mins "$until") - start) + 1440) % 1440))
 while :; do
   tick=$((tick + 1)); yield
@@ -765,7 +775,7 @@ while :; do
   fi
   [ -z "${COORD_MAX_TICKS:-}" ] || [ "$tick" -le "$COORD_MAX_TICKS" ] || break
   autosync; fill
-  if [ "$drain" = 1 ] && [ "$ready" = 0 ] && [ "$(wl | nlive)" = 0 ]; then log "drained"; break; fi
+  if [ "$drain" = 1 ] && [ "$ready" = 0 ] && [ "$(wl | nlive)" = 0 ]; then log "drained"; event drained; break; fi
   drain_replies
   rc=0; wait_ms="${COORD_WAIT_MS:-300000}"   # 30 s while a question waits for the human: its reply is picked up soon
   [ "$(pending | jq '.open | length')" -eq 0 ] 2> /dev/null || wait_ms="${COORD_WAIT_PENDING_MS:-30000}"
