@@ -240,7 +240,7 @@ watch_queue() {   # $1 poll number: one look at the queue (#473). Sets $found to
   done < "$f"; return 1
 }
 if [ "$watch" = 1 ]; then   # no terminal handle, never binds the Run, writes only the attach record: a chat session has no terminal to type into, so its background watcher exits (printing the id) when a decision arrives
-  started=""; seen=""; found=""; bids=""; bok=0; evc=""; for n in $seen_arg; do case $n in i:[0-9]*) evc="${n#i:}" ;; esac; done   # the event cursor rides in --seen as i:<n>
+  started=""; seen=""; found=""; bids=""; bok=0; evc=""; for n in $seen_arg; do [[ $n =~ ^i:[0-9]+$ ]] && evc="${n#i:}" || true; done   # the event cursor rides in --seen as i:<n>
   { me="$(orca_self)" && record_attended "$me"; } || true   # #578: this session attends now
   for ((n = 0; n < ${COORD_WATCH_MAX:-100000000}; n++)); do ! watch_queue "$n" || { echo "$found"; [ "$(evlast)" = 0 ] || echo "i:$evc"; handover_line; exit 0; }; sleep "${COORD_WATCH_SEC:-5}"; done; exit 1
 fi
@@ -340,8 +340,7 @@ sd="$(spool_dir "$run")"; errf="$(mktemp)"; hf="$sd/holder.$$"; trap 'died $? "$
 log() { local t; t="$(date '+%F %T')"; printf '%s coordinator: %s\n' "$t" "$*" >> "$lf" || true; printf '%s coordinator: %s\n' "${t#* }" "$*" || true; }
 warn() { local t; t="$(date '+%F %T')"; printf '%s coordinator: warning: %s\n' "$t" "$*" >> "$lf" || true; printf '%s: warning: %s\n' "${0##*/}" "$*" >&2 || true; }
 event() {   # #588: $1 text, a non-decision the attended session is told of in one line (landed #n, awaiting main #n, idle, drained: the loop's own ids, never worker text): numbered in $sd/events (the --wait watcher reads it) and typed into a terminal session. auto and away record none
-  [ "$answer" = attended ] || return 0; local n; n="$(tail -n 1 "$sd/events" 2> /dev/null | cut -d' ' -f1)" || n=0; [[ $n =~ ^[0-9]+$ ]] || n=0
-  printf '%s %s\n' $((n + 1)) "$1" >> "$sd/events" || true; tell i "$1" || true
+  [ "$answer" = attended ] || return 0; printf '%s %s\n' $(($(evlast) + 1)) "$1" >> "$sd/events" || true; tell i "$1" || true
 }
 log "run $run, cap $cap, answer $answer${until:+, until $until}${prev:+ (was held by $prev)}"
 case "$answer" in attended) [ -z "$session" ] || record_attended "$(agent_in "$session")" ;; auto | away) record_attended "" ;; esac   # #578: with no --session, the chat's --wait owns the record
@@ -648,7 +647,7 @@ fill() {   # dispatch ready issues until $cap workers are live; ready=0 once --n
       issue="$n"; disp=""; wtp=""; block "dispatch failed: $(tail -n 1 <<< "$out")"
     fi
   done
-  if [ "$ready" = 0 ] && [ $((live + nd)) -eq 0 ]; then [ "$was_idle" = 1 ] || event idle; was_idle=1; else was_idle=0; fi   # #588: the move into idle, once: nothing ready and no live worker
+  if [ $((live + nd)) -gt 0 ]; then rm -f "$sd/idle"; elif [ "$ready" = 0 ] && [ ! -e "$sd/idle" ]; then event idle; : > "$sd/idle"; fi   # #588: the move into idle, once: nothing ready and no live worker. The marker outlives a restart or re-exec of the loop; a failed dispatch (ready=1) changes nothing
 }
 sweep() {   # a worker without worker_done whose process exited (and was not relaunched), or that is alive but silent for COORD_IDLE_MIN minutes: one relaunch, then blocked
   local d age how open r tcall waited
@@ -765,7 +764,7 @@ autosync() {   # at a wake, where no land, dispatch or answer is under way: sync
   log "toolkit $tv0 -> $now: re-exec"; rm -f "$errf"   # the EXIT trap does not run on exec; holder.$$ stays valid, the pid is the same
   exec bash "$here/coordinator.sh" ${orig[@]+"${orig[@]}"} --run "$run"   # --run last wins: a loop started without one keeps the Run it created
 }
-tick=0; empties=0; was_idle=0; seen=""; sent=" "; bseen=" "; bids=""; bdirty=1; held=""; if ids="$(open_q | jq -r .id | tr '\n' ' ')"; then held=" $ids"; tr ' ' '\n' <<< "$ids" | sed '/^$/d' > "$sd/held"; fi; start="$(now_min)"; budget=0
+tick=0; empties=0; seen=""; sent=" "; bseen=" "; bids=""; bdirty=1; held=""; if ids="$(open_q | jq -r .id | tr '\n' ' ')"; then held=" $ids"; tr ' ' '\n' <<< "$ids" | sed '/^$/d' > "$sd/held"; fi; start="$(now_min)"; budget=0
 [ -z "$until" ] || budget=$(((($(mins "$until") - start) + 1440) % 1440))
 while :; do
   tick=$((tick + 1)); yield
