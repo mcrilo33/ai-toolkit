@@ -170,7 +170,7 @@ def test_an_info_line_is_relayed_in_one_line_with_no_card_bell_or_notification_a
     assert "no card, no bell, no `PushNotification` and no sound" in para
     assert "re-arms `--wait` with `--seen '<ids still waiting> i:<n>'`" in para and "auto and away" in para
     assert "Never show a heartbeat, a land" not in SKILL and "Never show a heartbeat" in SKILL   # the sentence is narrowed, not dropped
-    assert "`info: <event>`" in section("Start") or "info: <event>" in section("Start")   # the watcher's other exit is documented where it is armed
+    assert "exits 0 printing the id of a new decision first, else `info: <event>`" in SKILL   # the watcher's other exit is documented where it is armed (the bash comment: section() stops at its first #)
 
 
 def test_a_deny_refuses_one_command_and_the_hold_label_is_the_do_not_land_yet_lever_with_its_way_back():
