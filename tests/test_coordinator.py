@@ -1118,6 +1118,49 @@ def test_attended_tells_the_session_nothing_for_a_routine_approval_with_a_warnin
     assert sent(C) == [] and C.calls("orca worktree set")
 
 
+def info(text):   # the one line the loop types for an event: fixed text and the loop's own ids, never a worker's words
+    return f"[coordinator loop] info: {text}. Relay it in one line, no card, no bell."
+
+
+def events(tmp_path):
+    f = tmp_path / "state/run_t/events"
+    return f.read_text() if f.exists() else None
+
+
+@pytest.mark.parametrize(("rc", "out", "event"), [
+    pytest.param(0, "landed #1 in abc\n", "landed #1", id="landed"),
+    pytest.param(6, "land.sh: landed abc but cleanup is incomplete\n", "landed #1", id="landed-cleanup-retried"),
+    pytest.param(7, "landed #1 in abc, awaiting merge into develop\nPR: https://x/pull/5\n", "awaiting main #1", id="awaiting-main"),
+])
+def test_an_attended_land_is_one_numbered_event_and_one_info_line_typed_into_the_session(C, tmp_path, rc, out, event):
+    C.stubs.reply(key("land.sh", "--review", "1"), out, rc=rc)
+    C.mail([msg("worker_done", outcome="succeeded")])
+    assert sent(C) == [info(event)] and events(tmp_path) == f"1 {event}\n"
+
+
+def test_an_auto_loop_records_and_types_no_event(C, tmp_path):
+    C.stubs.reply("land.sh", "landed #1 in abc\n")
+    C.mail([msg("worker_done", outcome="succeeded")])
+    assert C.go("--answer", "auto").returncode == 0 and events(tmp_path) is None and not C.calls("orca terminal send")
+
+
+@pytest.mark.parametrize(("args", "env", "live", "lines"), [
+    pytest.param((), {"COORD_MAX_TICKS": 3}, False, ["idle"], id="idle-once-across-wakes"),
+    pytest.param(("--drain",), {"COORD_MAX_TICKS": 3}, False, ["idle", "drained"], id="drain-ends-the-loop"),
+    pytest.param((), {"COORD_MAX_TICKS": 3}, True, [], id="a-live-worker-is-not-idle"),
+])
+def test_the_move_into_idle_is_one_event_not_one_per_wake_and_a_drain_adds_drained(C, tmp_path, args, env, live, lines):
+    C.workers(*([C.row()] if live else []))   # a live worker, or none; nothing is ready (dispatch --next exits 3)
+    assert sent(C, *args, COORD_SWEEP_EVERY=99, **env) == [info(t) for t in lines]
+    assert events(tmp_path) == ("".join(f"{n} {t}\n" for n, t in enumerate(lines, 1)) or None)
+
+
+def test_a_wake_that_dispatches_the_last_ready_issue_is_not_idle(C, tmp_path):
+    C.workers()
+    C.stubs.reply(key("dispatch.sh", "--next", "--dry-run"), "7", rc=0, n=1)   # one issue ready, then nothing
+    assert sent(C, COORD_SWEEP_EVERY=99) == [] and events(tmp_path) is None
+
+
 def test_attended_sends_the_line_again_at_the_next_wake_when_the_first_send_failed(C, tmp_path):
     queued(C)
     C.stubs.reply("gh.issue_list", "[]")
@@ -1468,6 +1511,31 @@ def transcript(tmp_path, *turns, config="home/.claude", partial=""):   # the cal
     d.mkdir(parents=True)
     rows = [json.dumps({"type": "assistant", "isSidechain": side, "message": {"usage": {"input_tokens": n, "cache_read_input_tokens": 10 * n, "cache_creation_input_tokens": 100 * n}}}) for n, side in turns]
     (d / "sid.jsonl").write_text("\n".join([*rows, '{"type": "user"}', partial]))
+
+
+def spool_events(tmp_path, *lines):
+    (tmp_path / "state/run_t").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "state/run_t/events").write_text("".join(f"{n} {t}\n" for n, t in lines))
+
+
+def test_wait_prints_an_event_recorded_after_it_started_as_an_info_line_with_its_cursor(C, tmp_path, link_script):
+    link_script(tmp_path / "stubs/bin/sleep", f"#!/bin/bash\nprintf '1 landed #10\\n' > {tmp_path}/state/run_t/events\n")   # the loop records it while the watcher sleeps
+    r = watched(C, ([], []), ([], []))
+    assert r.returncode == 0 and r.stdout.splitlines() == ["info: landed #10", "i:1"]
+
+
+@pytest.mark.parametrize(("seen", "polls", "out"), [
+    pytest.param("i:1", [([], [])], ["info: idle", "i:2"], id="rearm-prints-the-event-recorded-between-exit-and-rearm"),
+    pytest.param("i:2", [([], []), ([], [])], None, id="rearm-never-prints-an-event-twice"),
+    pytest.param(None, [([], []), ([], [])], None, id="events-before-the-first-arm-are-not-replayed"),
+    pytest.param("i:0", [(["msg_a"], [])], ["msg_a", "i:0"], id="a-decision-first-and-the-event-waits-for-the-next-arm"),
+    pytest.param("i:0", [(["msg_pc"], [])], ["msg_pc", "i:0"], id="a-permission-request-first"),
+])
+def test_wait_carries_the_last_event_in_seen_and_a_decision_is_always_printed_before_an_event(C, tmp_path, seen, polls, out):
+    spool_events(tmp_path, (1, "landed #10"), (2, "idle"))
+    r = watched(C, *polls, seen=seen)
+    assert (r.returncode, r.stdout.splitlines()) == ((0, out) if out else (1, []))
+    assert events(tmp_path) == "1 landed #10\n2 idle\n"   # the watcher only reads the spool
 
 
 def test_wait_and_status_tell_a_session_past_the_context_threshold_to_hand_over(C, tmp_path):   # #574: the trigger is in output the session reads at every wake

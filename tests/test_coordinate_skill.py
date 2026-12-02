@@ -163,6 +163,16 @@ def test_a_chat_session_decision_is_alerted_by_a_mandatory_ask_user_question_car
     assert re.search(r"card alone.{0,40}no text before", chat) and "turn 1 short" in chat   # turn 2 is the bare card; a short turn 1 keeps a permission request inside its 9 minutes
 
 
+def test_an_info_line_is_relayed_in_one_line_with_no_card_bell_or_notification_and_the_chat_watcher_is_rearmed_with_its_cursor():
+    para = SKILL[SKILL.index("**An `info:` line**"):].split("\n")[0]
+    assert "terminal session" in para and "chat session" in para and "is no decision" in para   # both kinds of session
+    assert "`#10 landed`" in para and "`Run idle: nothing ready, no live worker`" in para and "one line" in para
+    assert "no card, no bell, no `PushNotification` and no sound" in para
+    assert "re-arms `--wait` with `--seen '<ids still waiting> i:<n>'`" in para and "auto and away" in para
+    assert "Never show a heartbeat, a land" not in SKILL and "Never show a heartbeat" in SKILL   # the sentence is narrowed, not dropped
+    assert "`info: <event>`" in section("Start") or "info: <event>" in section("Start")   # the watcher's other exit is documented where it is armed
+
+
 def test_a_deny_refuses_one_command_and_the_hold_label_is_the_do_not_land_yet_lever_with_its_way_back():
     perm = next(ln for ln in SKILL.split("\n- ") if ln.startswith("**`PERMISSION REQUEST`**"))
     assert "refuses one command, not the land" in perm and "gh issue edit <n> --add-label hold" in perm and re.search(r"hold.{0,40}before (the )?repl", perm)
