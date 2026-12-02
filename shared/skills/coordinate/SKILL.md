@@ -38,7 +38,7 @@ orca terminal create --worktree path:$PWD --title coordinator \
   --command "bash .ai-toolkit/scripts/coordinator.sh [--run <run>] --answer attended --session $ORCA_TERMINAL_HANDLE [--until HH:MM] [--cap N]"
 # attended, chat session: no --session (its warning is expected), then arm the watcher: ONE Bash call with run_in_background and timeout: 7200000 (the background maximum)
 orca terminal create --worktree path:$PWD --title coordinator --command "bash .ai-toolkit/scripts/coordinator.sh [--run <run>] --answer attended [--cap N]"
-.ai-toolkit/scripts/coordinator.sh --run <run> --wait [--seen '<ids still waiting>']   # exits 0 printing the id of a new decision first, else `info: <event>`, then an `i:<n>` line (the `info:` paragraph of The queue); a `context:` line may follow (**Handover**); polls every COORD_WATCH_SEC (5) s
+.ai-toolkit/scripts/coordinator.sh --run <run> --wait [--seen '<ids still waiting>']   # exits 0 printing the id of a new decision first, else `info: <event>`, each followed by an `i:<n>` line (the `info:` paragraph of The queue); a `context:` line may follow (**Handover**); polls every COORD_WATCH_SEC (5) s
 # away: no --session, no --wait watcher; refused without NOTIFY_WEBHOOK_URL
 orca terminal create --worktree path:$PWD --title coordinator \
   --command "bash .ai-toolkit/scripts/coordinator.sh [--run <run>] --answer away [--until HH:MM] [--drain] [--cap N]"
