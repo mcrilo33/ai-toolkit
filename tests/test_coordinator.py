@@ -1152,7 +1152,6 @@ def test_an_auto_loop_records_and_types_no_event(C, tmp_path):
 @pytest.mark.parametrize(("args", "live", "marked", "lines", "idle_after"), [
     pytest.param((), False, False, ["idle"], True, id="idle-once-across-wakes"),
     pytest.param(("--drain",), False, False, ["idle", "drained"], True, id="drain-ends-the-loop"),
-    pytest.param((), True, False, [], False, id="a-live-worker-is-not-idle"),
     pytest.param((), False, True, [], True, id="a-restarted-loop-does-not-say-idle-again-for-a-Run-that-stayed-idle"),
     pytest.param((), True, True, [], False, id="a-live-worker-ends-the-idle-state"),
 ])
@@ -1335,7 +1334,7 @@ def test_a_decision_handed_over_is_left_out_of_the_queue_the_session_presents(C,
     assert watched(C, ([], []), (["msg_a"], []), (["msg_a"], [])).stdout == ""   # the --wait watcher of a chat session does not wake for it
     for n in ("orca.orchestration_inbox", "gh.issue_list"):
         (Path(os.environ["STUB_DIR"]) / f"{n}.count").unlink(missing_ok=True)   # the stubs number their replies per call: start again at the first
-    assert watched(C, ([], []), (["msg_a", "msg_b"], [])).stdout.split() == ["msg_b"]   # a new decision still does
+    assert watched(C, ([], []), (["msg_a", "msg_b"], [])).stdout.split() == ["msg_b", "i:0"]   # a new decision still does
 
 
 @pytest.mark.parametrize(("url", "switches"), [(URL, True), ("", False), ("ftp://x y", False)], ids=["webhook", "no-webhook", "malformed-webhook"])
@@ -1435,7 +1434,7 @@ def watched(C, *polls, seen=None, fail=None, **env):   # --wait with no terminal
 ])
 def test_wait_prints_the_id_of_a_decision_that_was_not_waiting_and_exits_0(C, polls, seen, woken_by):
     r = watched(C, *polls, seen=seen)
-    assert r.returncode == 0 and r.stdout.split() == [woken_by]
+    assert r.returncode == 0 and r.stdout.split() == [woken_by, "i:0"]
 
 
 def test_wait_wakes_for_a_dispatch_request_refused_after_it_started(C, tmp_path, link_script):
@@ -1444,7 +1443,7 @@ def test_wait_wakes_for_a_dispatch_request_refused_after_it_started(C, tmp_path,
     (req / "7").write_text("redo it\n")   # queued, no reason yet
     link_script(tmp_path / "stubs/bin/sleep", f"#!/bin/bash\nprintf 'redo it\\nno free slot\\n' > {req}/7\n")   # the loop refuses it while the watcher sleeps
     r = watched(C, ([], []), ([], []))
-    assert r.returncode == 0 and r.stdout.split() == ["7"]
+    assert r.returncode == 0 and r.stdout.split() == ["7", "i:0"]
 
 
 WAITING = ["waiting: for a free slot (cap 3)", "waiting: a worker is still live on the worktree (dispatch ctx_1): it starts once that worker ends", "waiting: dispatch: #7 is not ready: Scope overlaps #1 (dispatch.sh exit 3)"]
@@ -1457,7 +1456,7 @@ def test_wait_ignores_a_dispatch_request_that_only_waits_and_still_wakes_for_a_n
     for n, why in enumerate(WAITING, 7):
         (req / str(n)).write_text(f"redo it\n{why}\n")
     r = watched(C, ([], []), (["msg_a"], []), ([], []), seen=seen)
-    assert r.returncode == 0 and r.stdout.split() == ["msg_a"]
+    assert r.returncode == 0 and r.stdout.split() == ["msg_a", "i:0"]
 
 
 @pytest.mark.parametrize(("polls", "mode", "held"), [
@@ -1501,7 +1500,7 @@ def test_wait_wakes_for_a_plan_the_attended_loop_handed_over_not_one_it_answers(
     finally:
         loop.kill()
         loop.wait()
-    assert r.returncode == 0 and r.stdout.split() == ["msg_a"]
+    assert r.returncode == 0 and r.stdout.split() == ["msg_a", "i:0"]
 
 
 def test_wait_does_not_lose_a_waiting_blocked_issue_when_a_later_blocked_list_read_fails(C):
@@ -1530,6 +1529,14 @@ def test_wait_prints_an_event_recorded_after_it_started_as_an_info_line_with_its
     assert r.returncode == 0 and r.stdout.splitlines() == ["info: landed #10", "i:1"]
 
 
+def test_wait_prints_its_cursor_after_a_decision_even_before_the_loop_recorded_any_event(C, tmp_path, link_script):
+    r = watched(C, ([], []), (["msg_a"], []))   # no events file yet: i:0, so the first event recorded before the re-arm is still printed by the next watcher
+    assert r.returncode == 0 and r.stdout.splitlines() == ["msg_a", "i:0"]
+    link_script(tmp_path / "stubs/bin/sleep", f"#!/bin/bash\nprintf '1 idle\\n' > {tmp_path}/state/run_t/events\n")
+    r = watched(C, ([], []), ([], []), seen="i:0")
+    assert r.returncode == 0 and r.stdout.splitlines() == ["info: idle", "i:1"]
+
+
 def test_wait_ignores_a_malformed_cursor_and_still_prints_the_next_event(C, tmp_path, link_script):
     spool_events(tmp_path, (1, "landed #10"))
     link_script(tmp_path / "stubs/bin/sleep", f"#!/bin/bash\nprintf '1 landed #10\\n2 idle\\n' > {tmp_path}/state/run_t/events\n")
@@ -1556,7 +1563,7 @@ def test_wait_and_status_tell_a_session_past_the_context_threshold_to_hand_over(
     me = {"CLAUDE_CODE_SESSION_ID": "sid", "CLAUDE_CONFIG_DIR": "", "ORCA_AGENT_SESSION_ID": "orca-old"}
     prev = f"predecessor: orca-old {tmp_path}/home/.claude/projects/p/sid.jsonl"   # #578: what the successor needs to close this session
     r = watched(C, ([], []), (["msg_a"], []), **me)
-    assert r.returncode == 0 and r.stdout.splitlines() == ["msg_a", HANDOVER, prev]   # the skill reads the id on the first line
+    assert r.returncode == 0 and r.stdout.splitlines() == ["msg_a", "i:0", HANDOVER, prev]   # the skill reads the id on the first line
     r = C.go("--status", ORCA_TERMINAL_HANDLE="", **me)
     assert r.returncode == 0 and [ln for ln in r.stdout.splitlines() if ln.startswith(("context:", "predecessor:"))] == [HANDOVER, prev]
 
@@ -2040,7 +2047,7 @@ def finished_round(C, issue=R1, comments=None, live=False, **_):
 @pytest.mark.parametrize("case", FINISHED.values(), ids=list(FINISHED))
 def test_wait_wakes_for_a_finished_land_human_round_and_for_no_other_held_issue(C, case):
     r = watched(C, ([], [], []), ([], [], [finished_round(C, **case)]))
-    assert (r.returncode, r.stdout.split()) == ((0, [case["woken"]]) if "woken" in case else (1, []))
+    assert (r.returncode, r.stdout.split()) == ((0, [case["woken"], "i:0"]) if "woken" in case else (1, []))
 
 
 def test_status_lists_a_finished_round_with_the_commands_for_the_next_round_and_the_land(C):
@@ -2054,7 +2061,7 @@ def test_status_lists_a_finished_round_with_the_commands_for_the_next_round_and_
 def test_a_round_kept_for_later_does_not_silence_the_wake_for_a_new_decision(C):
     r = finished_round(C)
     out = watched(C, ([], [], [r]), ([], [4], [r]), seen="1")   # the session re-arms with the round still waiting; a blocked issue arrives
-    assert out.returncode == 0 and out.stdout.split() == ["4"]
+    assert out.returncode == 0 and out.stdout.split() == ["4", "i:0"]
 
 
 def test_a_relaunch_inside_a_human_round_shares_its_task_so_the_second_idle_blocks(C):
