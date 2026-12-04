@@ -2072,7 +2072,8 @@ def test_a_relaunch_inside_a_human_round_shares_its_task_so_the_second_idle_bloc
     assert not [a for a in C.stubs.calls("dispatch.sh") if a[0] == "--address"] and ["--add-label", "blocked"] in [a[3:] for a in C.calls("gh issue edit")]
 
 
-USAGE = "Error: Claude hit its usage limit. Details from the agent: You've hit your Fable limit · resets 6pm (Europe/Paris)"   # Orca's escalation body for a usage-limit stop (#556)
+USAGE = ('Worker term_63bf8f45 hit an error while running task "#16 round" (task_59fdfe7ae703).\nError: Claude hit its usage limit.\n'
+         "Details from the agent: You've hit your Fable limit · resets 6pm (Europe/Paris)\nOrca has not scheduled a continue for this worker (the agent gave no reset time).")   # Orca's escalation body for a usage-limit stop (#556, #589)
 ACCOUNTS = {"CLAUDE_ACCOUNTS": "max client"}
 
 
@@ -2144,7 +2145,7 @@ def test_a_usage_limit_stop_moves_the_task_to_a_free_account_then_once_to_the_fa
         spooled_account(tmp_path, kind, name, f"{text}\n" if text else "")
     r = run(["bash", "-c", USAGE_PROBE, "_", str(V2 / "scripts")], B=USAGE, DRC=rc, RESET_AT=int(LATER) + 60, AITK_STATE_DIR=tmp_path / "state",
             **{"CLAUDE_ACCOUNTS": "", "FALLBACK_MODEL": "", **env})
-    assert r.returncode == 0 and r.stdout.splitlines() == events, r.stderr
+    assert r.returncode == 0 and r.stdout == "".join(f"{e}\n" for e in events), r.stderr   # exact text: a block carries Orca's multi-line body
     held = {f.name: f.read_text() for f in (tmp_path / "state/run_t/exhausted").glob("*")}
     assert held == {a: records[f"exhausted/{a}"] + "\n" if f"exhausted/{a}" in records else f"{int(LATER) + 60}\n" for a in exhausted.split()}   # held until the message's reset
 

@@ -76,6 +76,7 @@ NOV25 = "2026 11 25"   # the zone's calendar date in the faked clock below (the 
     ("6pm (Europe/Paris)", "23 00 00", 19 * 3600, NOV25), ("12am (Europe/Paris)", "23 00 00", 3600, NOV25), ("12pm (Europe/Paris)", "11 00 00", 3600, NOV25),   # long past or midnight: the next one
     ("soon", "12 00 00", HOLD, NOV25), ("6pm (Nowhere/Land)", "12 00 00", HOLD, NOV25), ("13pm (Europe/Paris)", "12 00 00", HOLD, NOV25),   # unreadable: a one-hour hold, never unbounded
     ("Nov 28, 6pm (Europe/Paris)", "12 00 00", 3 * 86400 + 6 * 3600, NOV25),   # #565: a dated reset (a weekly limit): days ahead in the zone's own calendar
+    ("Dec 7, 6pm (Europe/Paris)", "12 00 00", 3 * 86400 + 6 * 3600, "2026 12 04"),   # #589: what a weekly limit's "Dec 7 at 6pm" reads as, a date days ahead, not a one-hour hold
     ("Dec 1, 6:30pm (Europe/Paris)", "12 00 00", 2 * 86400 + 6 * 3600 + 1800, "2026 11 29"),   # across a month end
     ("Jan 2, 6pm (Europe/Paris)", "12 00 00", 3 * 86400 + 6 * 3600, "2026 12 30"),   # across the year end: next year's date
     ("Mar 1, 6pm (Europe/Paris)", "12 00 00", 2 * 86400 + 6 * 3600, "2028 02 28"),   # a leap year has a 29 February
@@ -90,13 +91,19 @@ def test_reset_epoch_is_the_next_reset_in_the_zone_and_never_an_unbounded_hold(r
     assert r.returncode == 0 and r.stdout.strip() == str(seconds), r.stderr
 
 
+def orca_body(details, error="Error: Claude hit its usage limit."):   # Orca's real escalation body for a stop: its worker line, then its error line, then the agent's own text
+    return f'Worker term_63bf8f45 hit an error while running task "#16 round" (task_59fdfe7ae703).\n{error}\nDetails from the agent: {details}\nOrca has not scheduled a continue for this worker (the agent gave no reset time).'
+
+
 @pytest.mark.parametrize("body, rc, want", [
-    ("Error: Claude hit its usage limit. You've hit your weekly limit · resets Nov 28, 6pm (Europe/Paris)", 0, "Nov 28, 6pm (Europe/Paris)"),
-    ("Error: Claude hit its usage limit. You've hit your weekly limit · resets Dec 3, 6:30pm (Europe/Paris)", 0, "Dec 3, 6:30pm (Europe/Paris)"),
-    ("Error: Claude hit its usage limit. You've hit your limit · resets 6pm (Europe/Paris)", 0, "6pm (Europe/Paris)"),
-    ("Error: Claude hit its usage limit. Try again later.", 0, ""),
-    ("A worker says: Claude hit its usage limit, resets Nov 28, 6pm (Europe/Paris)", 1, ""),
-], ids=["dated", "dated-minutes", "time-of-day", "no-reset", "not-orcas-text"])   # #565: a weekly limit's reset starts with a date
+    (orca_body("You've hit your weekly limit · resets Nov 28, 6pm (Europe/Paris)"), 0, "Nov 28, 6pm (Europe/Paris)"),
+    (orca_body("You've hit your weekly limit · resets Dec 3, 6:30pm (Europe/Paris)"), 0, "Dec 3, 6:30pm (Europe/Paris)"),
+    (orca_body("You've hit your limit · resets 6pm (Europe/Paris)"), 0, "6pm (Europe/Paris)"),
+    (orca_body("You've hit your Fable limit · resets Dec 7 at 6pm (Europe/Paris)"), 0, "Dec 7, 6pm (Europe/Paris)"),   # #589: a weekly reset reads "Dec 7 at 6pm", no comma
+    (orca_body("Try again later."), 0, ""),
+    ("Error: Claude hit its usage limit.\nA worker says: resets Nov 28, 6pm (Europe/Paris)", 1, ""),
+    (orca_body("I read this line:\nError: Claude hit its usage limit.\nresets Nov 28, 6pm (Europe/Paris)", error="Error: something else."), 1, ""),
+], ids=["dated", "dated-minutes", "time-of-day", "at", "no-reset", "not-orcas-text", "details-quote"])   # #565: a weekly limit's reset starts with a date; #589: Orca's worker line comes first, the agent's text never counts
 def test_usage_limit_reset_prints_the_reset_text_with_its_date_when_it_has_one(run, body, rc, want):
     r = lib(run, 'rc=0; usage_limit_reset "$B" || rc=$?; echo "|$rc"', B=body)
     assert r.stdout == f"{want}|{rc}\n", r.stderr
