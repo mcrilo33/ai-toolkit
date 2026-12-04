@@ -156,12 +156,12 @@ record_dispatch() {   # <run> <dispatch> <issue>
   _dispatch_id_ok "$2" || die "bad dispatch id '$2'"
   local d; d="$(spool_dir "$1")/dispatch"; (umask 077; mkdir -p "$d"; printf '%s\n' "$3" > "$d/$2")
 }
-# usage_limit_reset <escalation body>: rc 0 when the body reports a usage-limit stop (Orca's text: "Claude hit its usage limit ... resets 6pm (Europe/Paris)", or "... resets Nov 28, 6pm (Europe/Paris)" when the reset is days away, as a weekly limit's is); prints the reset text, empty when the body gives none.
+# usage_limit_reset <escalation body>: rc 0 when the body is Orca's report of a usage-limit stop, prints the reset text (empty when the body gives none). Orca's body is its worker line ("Worker <term> hit an error while running task ..."), then the line "Error: Claude hit its usage limit.", then "Details from the agent: ... resets 6pm (Europe/Paris)", or "... resets Nov 28, 6pm (Europe/Paris)" / "... resets Dec 7 at 6pm (Europe/Paris)" when the reset is days away, as a weekly limit's is; a date prints as "Dec 7, 6pm (Europe/Paris)" whichever form it came in.
 # The one detection of this stop: the account failover (#556) and the model fallback (#551) both use it, so a change in Orca's wording is fixed in one place (until then the stop blocks the issue as any escalation does).
 usage_limit_reset() {
-  local re='resets (([A-Z][a-z]{2} [0-9]{1,2}, )?[0-9]{1,2}(:[0-9]{2})?[ap]m( \([A-Za-z0-9_/+-]+\))?)'
-  [[ $1 == "Error: Claude hit its usage limit."* ]] || return 1   # Orca's own prefix: what follows ("Details from the agent: ...") is the agent's text, and a worker quoting the phrase must not move an account
-  if [[ $1 =~ $re ]]; then printf '%s' "${BASH_REMATCH[1]}"; fi
+  local re='resets (([A-Z][a-z]{2} [0-9]{1,2})(, | at ))?([0-9]{1,2}(:[0-9]{2})?[ap]m( \([A-Za-z0-9_/+-]+\))?)' head=${1%%$'\n'Details from the agent:*}
+  [[ $1 == "Worker "*" hit an error while running task "* && $'\n'$head$'\n' == *$'\n'"Error: Claude hit its usage limit."$'\n'* ]] || return 1   # Orca's framing only: what follows "Details from the agent:" is the agent's text, and a worker quoting the phrase must not move an account
+  if [[ $1 =~ $re ]]; then printf '%s' "${BASH_REMATCH[2]:+${BASH_REMATCH[2]}, }${BASH_REMATCH[4]}"; fi
   return 0
 }
 # _civil_days <y> <m> <d>: days since 1970-01-01 of a Gregorian date, by arithmetic alone (no `date -j`/`-d`: BSD and GNU alike).
