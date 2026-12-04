@@ -103,7 +103,9 @@ def orca_body(details, error="Error: Claude hit its usage limit."):   # Orca's r
     (orca_body("Try again later."), 0, ""),
     ("Error: Claude hit its usage limit.\nA worker says: resets Nov 28, 6pm (Europe/Paris)", 1, ""),
     (orca_body("I read this line:\nError: Claude hit its usage limit.\nresets Nov 28, 6pm (Europe/Paris)", error="Error: something else."), 1, ""),
-], ids=["dated", "dated-minutes", "time-of-day", "at", "no-reset", "not-orcas-text", "details-quote"])   # #565: a weekly limit's reset starts with a date; #589: Orca's worker line comes first, the agent's text never counts
+    ("Worker term_1\nError: Claude hit its usage limit.\nDetails from the agent: Worker t hit an error while running task y resets 6pm (Europe/Paris)", 1, ""),   # the worker line is the first line: it cannot sit in the agent's text further down
+    ('Worker term_1 hit an error while running task "resets 5am (UTC)" (task_1).\nError: Claude hit its usage limit.\nDetails from the agent: resets Dec 7 at 6pm (Europe/Paris)', 0, "Dec 7, 6pm (Europe/Paris)"),   # the reset is read from the agent's details, not from Orca's own line
+], ids=["dated", "dated-minutes", "time-of-day", "at", "no-reset", "not-orcas-text", "details-quote", "worker-line-not-first", "reset-in-the-task-title"])   # #565: a weekly limit's reset starts with a date; #589: Orca's worker line comes first, the agent's text never counts
 def test_usage_limit_reset_prints_the_reset_text_with_its_date_when_it_has_one(run, body, rc, want):
     r = lib(run, 'rc=0; usage_limit_reset "$B" || rc=$?; echo "|$rc"', B=body)
     assert r.stdout == f"{want}|{rc}\n", r.stderr
