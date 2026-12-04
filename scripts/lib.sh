@@ -160,8 +160,8 @@ record_dispatch() {   # <run> <dispatch> <issue>
 # The one detection of this stop: the account failover (#556) and the model fallback (#551) both use it, so a change in Orca's wording is fixed in one place (until then the stop blocks the issue as any escalation does).
 usage_limit_reset() {
   local re='resets (([A-Z][a-z]{2} [0-9]{1,2})(, | at ))?([0-9]{1,2}(:[0-9]{2})?[ap]m( \([A-Za-z0-9_/+-]+\))?)' head=${1%%$'\n'Details from the agent:*}
-  [[ $1 == "Worker "*" hit an error while running task "* && $'\n'$head$'\n' == *$'\n'"Error: Claude hit its usage limit."$'\n'* ]] || return 1   # Orca's framing only: what follows "Details from the agent:" is the agent's text, and a worker quoting the phrase must not move an account
-  if [[ $1 =~ $re ]]; then printf '%s' "${BASH_REMATCH[2]:+${BASH_REMATCH[2]}, }${BASH_REMATCH[4]}"; fi
+  [[ ${1%%$'\n'*} == "Worker "*" hit an error while running task "* && $'\n'$head$'\n' == *$'\n'"Error: Claude hit its usage limit."$'\n'* ]] || return 1   # Orca's framing only: what follows "Details from the agent:" is the agent's text, and a worker quoting the phrase must not move an account
+  if [[ ${1:${#head}} =~ $re ]]; then printf '%s' "${BASH_REMATCH[2]:+${BASH_REMATCH[2]}, }${BASH_REMATCH[4]}"; fi
   return 0
 }
 # _civil_days <y> <m> <d>: days since 1970-01-01 of a Gregorian date, by arithmetic alone (no `date -j`/`-d`: BSD and GNU alike).
