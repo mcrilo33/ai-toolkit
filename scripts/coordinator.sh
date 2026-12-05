@@ -55,7 +55,7 @@ resolve_main || usage_exit "LAND_MODE is empty or pr, and pr needs MAIN_BRANCH e
 if [ "$park" = 1 ]; then   # #590: a plan the human keeps waiting on purpose is parked, as f:* is: it no longer silences --wait and the bell for a later decision. One bare id per line in the spool, read by watch_queue and notify_queue
   [ -n "$run" ] || usage_exit "--park needs --run <run-id>"; [[ $park_id =~ ^[A-Za-z0-9_-]+$ ]] || usage_exit "--park takes a message id (or an issue number)"
   d="$(spool_dir "$run")"; (umask 077; mkdir -p "$d"); grep -qxF -- "$park_id" "$d/parked" 2> /dev/null || printf '%s\n' "$park_id" >> "$d/parked"
-  echo "$park_id parked: it stays in --status and no longer silences --wait nor the bell; it is forgotten when it leaves the queue"; exit 0
+  echo "$park_id parked: it stays in --status, no longer silences --wait nor the bell, and is forgotten when it leaves the queue"; exit 0
 fi
 if [ "$dreq" = 1 ]; then   # a dispatch request: <issue> = its one-line message (empty = a plain dispatch), queued in the reply spool's shape for the loop's next wake
   [ -n "$run" ] || usage_exit "--dispatch needs --run <run-id>"; [[ $dreq_n =~ ^[0-9]+$ ]] || usage_exit "--dispatch takes an issue number and an optional one-line message"
@@ -229,10 +229,10 @@ if [ "$status" = 1 ] || [ -n "$show_id" ]; then   # read-only: the Run, its live
 fi
 
 evlast() { local n; n="$(tail -n 1 "$(spool_dir "$run")/events" 2> /dev/null | cut -d' ' -f1)" || n=0; [[ $n =~ ^[0-9]+$ ]] && echo "$n" || echo 0; }   # the number of the loop's last event, 0 = none
-parked_of() {   # $1 the queue's ids (k:id words): the ids parked with --park that are still queued, as ' id id '. One that left the queue is dropped from the spool (temp file and mv, never in place: a concurrent --park append is not lost), so an issue number that comes back is a new decision (#590)
-  local f i p=""; f="$(spool_dir "$run")/parked"; [ -s "$f" ] || { echo " "; return 0; }
-  for i in $1; do ! grep -qxF -- "${i#?:}" "$f" || p="$p${i#?:}"$'\n'; done
-  [ "$p" = "$(cat "$f")"$'\n' ] || { printf '%s' "$p" > "$f.n" && mv "$f.n" "$f"; }
+parked_of() {   # $1 the queue's ids (k:id words): the ids parked with --park that are still queued, as ' id id '. One that left the queue is dropped from the spool (read once, rewritten through a per-process temp file and mv, never in place, so only a --park landing in those few milliseconds can be lost), so an issue number that comes back is a new decision (#590)
+  local f cur i p=""; f="$(spool_dir "$run")/parked"; cur="$(cat "$f" 2> /dev/null)"; [ -n "$cur" ] || { echo " "; return 0; }
+  for i in $1; do case $'\n'"$cur"$'\n' in *$'\n'"${i#?:}"$'\n'*) p="$p${i#?:}"$'\n' ;; esac; done
+  [ "$p" = "$cur"$'\n' ] || { printf '%s' "$p" > "$f.$$" && mv "$f.$$" "$f"; }
   echo " ${p//$'\n'/ }"
 }
 watch_queue() {   # $1 poll number: one look at the queue (#473). Sets $found to the id of a decision that is new since the last look, by notify_queue's rule (a permission request always; the rest only when nothing seen is still waiting). Status 1 = nothing new or a read failed: a failed read learns nothing, it is no empty baseline
