@@ -2096,10 +2096,10 @@ def test_wait_stays_silent_for_a_later_decision_behind_a_plan_that_is_only_seen(
     assert (r.returncode, r.stdout) == (1, "")
 
 
-@pytest.mark.parametrize(("fail", "left"), [(None, ["msg_a"]), (("orca.orchestration_inbox", 2), ["msg_a", "msg_gone", "4"])], ids=["read-ok", "failed-read"])
+@pytest.mark.parametrize(("fail", "left"), [(None, ["msg_a"]), (("orca.orchestration_inbox", 1), ["msg_a", "msg_gone", "4"])], ids=["read-ok", "failed-read"])
 def test_a_parked_id_that_leaves_the_queue_is_forgotten_and_a_failed_read_forgets_nothing(C, tmp_path, fail, left):
     parked(tmp_path, "msg_a", "msg_gone", "4")   # an issue number that comes back must be a new decision, not a parked one
-    watched(C, (["msg_a"], []), (["msg_a"], []), seen="msg_a", fail=fail)
+    watched(C, (["msg_a"], []), seen="msg_a", fail=fail)   # one poll: the first
     assert (tmp_path / "state/run_t/parked").read_text().split() == left
 
 
