@@ -175,6 +175,15 @@ def test_an_info_line_is_relayed_in_one_line_with_no_card_bell_or_notification_a
     assert "exits 0 printing the id of a new decision first, else `info: <event>`" in SKILL   # the watcher's other exit is documented where it is armed (the bash comment: section() stops at its first #)
 
 
+def test_a_plan_the_user_keeps_waiting_is_parked_in_both_sessions_so_it_does_not_silence_the_next_decision():   # #590
+    bell = SKILL[SKILL.index("**The bell, the one rule**"):SKILL.index("**Chat session.**")]
+    chat = SKILL[SKILL.index("**Chat session.**"):].split("\n")[0]
+    for para in (bell, chat):
+        assert "a plan the user keeps waiting" in para.lower() and "`coordinator.sh --run <run> --park <id>`" in para
+    assert re.search(r"--park <id>`.{0,300}re-arm", chat) and "leaves the queue" in chat   # parked before the watcher is re-armed, and forgotten by itself
+    assert "later plan, gate question, blocked issue or finished round" in chat
+
+
 def test_a_deny_refuses_one_command_and_the_hold_label_is_the_do_not_land_yet_lever_with_its_way_back():
     perm = next(ln for ln in SKILL.split("\n- ") if ln.startswith("**`PERMISSION REQUEST`**"))
     assert "refuses one command, not the land" in perm and "gh issue edit <n> --add-label hold" in perm and re.search(r"hold.{0,40}before (the )?repl", perm)

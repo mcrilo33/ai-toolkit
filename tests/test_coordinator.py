@@ -2064,6 +2064,63 @@ def test_a_round_kept_for_later_does_not_silence_the_wake_for_a_new_decision(C):
     assert out.returncode == 0 and out.stdout.split() == ["4", "i:0"]
 
 
+def parked(tmp_path, *ids):   # the spool file --park writes: the bare ids the session keeps waiting on purpose
+    (tmp_path / "state/run_t").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "state/run_t/parked").write_text("".join(f"{i}\n" for i in ids))
+
+
+LATER = [   # a plan A is still waiting; this arrives behind it: (blocked issues, open questions, whether a Land: human round finished, what the watcher prints)
+    pytest.param([], ["msg_a", "msg_b"], False, "msg_b", id="plan-or-gate-question"),
+    pytest.param([4], ["msg_a"], False, "4", id="blocked-issue"),
+    pytest.param([], ["msg_a"], True, "1", id="land-human-round"),
+]
+
+
+def behind_a_plan(C, blocked, ids, rnd, **kw):   # the session re-arms with plan A still waiting, then a later decision arrives
+    rounds = [finished_round(C)] if rnd else []
+    if rnd:
+        C.workers(C.row("ctx_1", rec=7))   # plan A's worker is live on another issue: Orca drops a question whose dispatch is not live
+    return watched(C, (["msg_a"], [], []), (ids, blocked, rounds), seen="msg_a", **kw)
+
+
+@pytest.mark.parametrize(("blocked", "ids", "rnd", "woken"), LATER)
+def test_wait_wakes_for_a_later_decision_behind_a_parked_plan(C, tmp_path, blocked, ids, rnd, woken):   # #590: the human keeps A waiting on purpose, A must not silence the next decision
+    parked(tmp_path, "msg_a")
+    r = behind_a_plan(C, blocked, ids, rnd)
+    assert r.returncode == 0 and r.stdout.split() == [woken, "i:0"]
+
+
+@pytest.mark.parametrize(("blocked", "ids", "rnd", "woken"), LATER)
+def test_wait_stays_silent_for_a_later_decision_behind_a_plan_that_is_only_seen(C, blocked, ids, rnd, woken):   # one bell per decision on screen
+    r = behind_a_plan(C, blocked, ids, rnd)
+    assert (r.returncode, r.stdout) == (1, "")
+
+
+@pytest.mark.parametrize(("fail", "left"), [(None, ["msg_a"]), (("orca.orchestration_inbox", 2), ["msg_a", "msg_gone", "4"])], ids=["read-ok", "failed-read"])
+def test_a_parked_id_that_leaves_the_queue_is_forgotten_and_a_failed_read_forgets_nothing(C, tmp_path, fail, left):
+    parked(tmp_path, "msg_a", "msg_gone", "4")   # an issue number that comes back must be a new decision, not a parked one
+    watched(C, (["msg_a"], []), (["msg_a"], []), seen="msg_a", fail=fail)
+    assert (tmp_path / "state/run_t/parked").read_text().split() == left
+
+
+def test_park_records_a_bare_id_once_in_the_spool_and_refuses_a_bad_id(C, tmp_path):
+    assert [C.go("--park", i).returncode for i in ("msg_a", "msg_a", "4")] == [0, 0, 0]
+    assert (tmp_path / "state/run_t/parked").read_text().split() == ["msg_a", "4"]
+    assert C.go("--park", "a b; rm").returncode == 2 and C.go("--park", "msg_a", run_id="").returncode == 2
+    assert (tmp_path / "state/run_t/parked").read_text().split() == ["msg_a", "4"]
+
+
+def test_attended_rings_for_a_plan_that_arrives_behind_a_parked_one_and_stays_silent_behind_a_seen_one(C, tmp_path):
+    C.stubs.reply("answer.sh", WHY + "\n", rc=3)
+    C.mail([msg("question", "msg_a", question="PLAN?")], [msg("question", "msg_b", question="PLAN?")])
+    ticks([], ["msg_a"], ["msg_a", "msg_b"])
+    assert sent(C, COORD_MAX_TICKS=2, COORD_SWEEP_EVERY=99) == [line("plan", "msg_a")]   # not parked: msg_b waits behind msg_a (one bell per decision on screen)
+    parked(tmp_path, "msg_a")
+    C.mail([msg("question", "msg_a", question="PLAN?")], [msg("question", "msg_b", question="PLAN?")])
+    ticks([], ["msg_a"], ["msg_a", "msg_b"])
+    assert sent(C, COORD_MAX_TICKS=2, COORD_SWEEP_EVERY=99) == [line("plan", "msg_a"), line("plan", "msg_b")]
+
+
 def test_a_relaunch_inside_a_human_round_shares_its_task_so_the_second_idle_blocks(C):
     C.workers({**C.row("ctx_3"), "taskId": "task_ctx_2"}, C.row("ctx_2", st="failed", lv="exited"), C.row("ctx_1", st="completed"))
     C.stubs.reply("orca.orchestration_task_list", json.dumps({"result": {"tasks": [{"id": "task_ctx_2", "task_title": "#1 round"}, {"id": "task_ctx_1", "task_title": "#1 x"}]}}))
