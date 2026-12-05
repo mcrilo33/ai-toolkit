@@ -2069,7 +2069,7 @@ def parked(tmp_path, *ids):   # the spool file --park writes: the bare ids the s
     (tmp_path / "state/run_t/parked").write_text("".join(f"{i}\n" for i in ids))
 
 
-LATER = [   # a plan A is still waiting; this arrives behind it: (blocked issues, open questions, whether a Land: human round finished, what the watcher prints)
+PARKED_THEN = [   # a plan A is still waiting; this arrives behind it: (blocked issues, open questions, whether a Land: human round finished, what the watcher prints)
     pytest.param([], ["msg_a", "msg_b"], False, "msg_b", id="plan-or-gate-question"),
     pytest.param([4], ["msg_a"], False, "4", id="blocked-issue"),
     pytest.param([], ["msg_a"], True, "1", id="land-human-round"),
@@ -2083,14 +2083,14 @@ def behind_a_plan(C, blocked, ids, rnd, **kw):   # the session re-arms with plan
     return watched(C, (["msg_a"], [], []), (ids, blocked, rounds), seen="msg_a", **kw)
 
 
-@pytest.mark.parametrize(("blocked", "ids", "rnd", "woken"), LATER)
+@pytest.mark.parametrize(("blocked", "ids", "rnd", "woken"), PARKED_THEN)
 def test_wait_wakes_for_a_later_decision_behind_a_parked_plan(C, tmp_path, blocked, ids, rnd, woken):   # #590: the human keeps A waiting on purpose, A must not silence the next decision
     parked(tmp_path, "msg_a")
     r = behind_a_plan(C, blocked, ids, rnd)
     assert r.returncode == 0 and r.stdout.split() == [woken, "i:0"]
 
 
-@pytest.mark.parametrize(("blocked", "ids", "rnd", "woken"), LATER)
+@pytest.mark.parametrize(("blocked", "ids", "rnd", "woken"), PARKED_THEN)
 def test_wait_stays_silent_for_a_later_decision_behind_a_plan_that_is_only_seen(C, blocked, ids, rnd, woken):   # one bell per decision on screen
     r = behind_a_plan(C, blocked, ids, rnd)
     assert (r.returncode, r.stdout) == (1, "")
