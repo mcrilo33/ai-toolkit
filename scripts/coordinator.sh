@@ -61,7 +61,9 @@ if [ "$dreq" = 1 ]; then   # a dispatch request: <issue> = its one-line message 
   [ -n "$run" ] || usage_exit "--dispatch needs --run <run-id>"; [[ $dreq_n =~ ^[0-9]+$ ]] || usage_exit "--dispatch takes an issue number and an optional one-line message"
   d="$(spool_dir "$run")/requests"; (umask 077; mkdir -p "$d"); chmod 700 "$d"
   [ "$dreq_text" != --cancel ] || { rm -f "$d/$dreq_n"; echo "dispatch request for #$dreq_n cancelled"; exit 0; }
-  printf '%s\n' "$(printf '%s' "$dreq_text" | head -n 1 | LC_ALL=C tr -d '\000-\037\177' | cut -c1-1000)" > "$d/.$dreq_n.tmp" && mv "$d/.$dreq_n.tmp" "$d/$dreq_n"
+  [[ $dreq_text != *$'\n'* ]] || usage_exit "--dispatch takes a one-line message, this one has a newline (the lines after the first would be lost): join it into one line"   # #591: refused, never cut silently
+  dreq_text="$(printf '%s' "$dreq_text" | LC_ALL=C tr -d '\000-\037\177')"; [ "${#dreq_text}" -le 1000 ] || usage_exit "--dispatch message is ${#dreq_text} characters against a cap of 1000: shorten it, or put the guidance in the issue body or a comment (a fresh worker reads the issue body)"
+  printf '%s\n' "$dreq_text" > "$d/.$dreq_n.tmp" && mv "$d/.$dreq_n.tmp" "$d/$dreq_n"
   echo "dispatch request for #$dreq_n queued: the loop starts it at its next wake, or --status says why not"; exit 0
 fi
 COORD_IDLE_MIN="${COORD_IDLE_MIN:-21}"
