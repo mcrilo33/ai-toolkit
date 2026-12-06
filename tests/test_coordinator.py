@@ -315,9 +315,13 @@ def test_reply_queues_a_one_line_request_in_a_private_spool_outside_any_worktree
 def test_dispatch_queues_a_one_line_request_in_the_same_spool_and_reply_and_dispatch_need_a_run(C, tmp_path):   # the reply's own case-independent checks too: run once, not per reply body
     assert C.go("--reply", "msg_q", "approve", ORCA_TERMINAL_HANDLE="").returncode == 0 and C.spooled("msg_q")   # AITK_STATE_DIR is a base: <dir>/<run-id>/replies
     q = tmp_path / "home/.ai-toolkit/coordinator/run_t/requests"   # the same spool, the same shape: a dispatch request is <issue> = its one-line message (empty = a plain dispatch), queued for the loop
-    assert C.go("--dispatch", "7", "start again, but\x1b[2K test first\nsecond line", ORCA_TERMINAL_HANDLE="", AITK_STATE_DIR="").returncode == 0
+    assert C.go("--dispatch", "7", "start again, but\x1b[2K test first", ORCA_TERMINAL_HANDLE="", AITK_STATE_DIR="").returncode == 0
     assert (q / "7").read_text() == "start again, but[2K test first\n" and stat.S_IMODE(q.stat().st_mode) == 0o700 and C.go("--dispatch", "8", ORCA_TERMINAL_HANDLE="", AITK_STATE_DIR="").returncode == 0 and (q / "8").read_text() == "\n"
     assert not C.stubs.calls("orca") and not list(q.glob(".*"))
+    assert C.go("--dispatch", "9", "a" * 1000, ORCA_TERMINAL_HANDLE="", AITK_STATE_DIR="").returncode == 0 and (q / "9").read_text() == "a" * 1000 + "\n"   # #591: a message is never cut silently: the cap is queued whole, one more is refused naming both numbers, nothing queued
+    for n, msg, named in (("10", "a" * 1001, ("1001", "1000")), ("11", "first line\nsecond line", ("newline",)), ("12", "first line\n", ("newline",))):
+        r = C.go("--dispatch", n, msg, ORCA_TERMINAL_HANDLE="", AITK_STATE_DIR="")
+        assert r.returncode == 2 and all(w in r.stderr for w in named) and not (q / n).exists() and not list(q.glob(".*")), (n, r.stderr)
     assert C.go("--dispatch", "7", "--cancel", ORCA_TERMINAL_HANDLE="", AITK_STATE_DIR="").returncode == 0 and not (q / "7").exists() and (q / "8").exists()   # a request that can never run is withdrawn, not left in --status
     assert C.go("--reply", "msg_q", "approve", run_id=None).returncode == 2 and C.go("--dispatch", "7", run_id=None).returncode == 2   # no --run: refused
 
