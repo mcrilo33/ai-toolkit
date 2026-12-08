@@ -79,6 +79,7 @@ def test_seed_for_a_plan_gate_asks_before_coding_and_never_touches_the_base(d):
                  "worker_done --outcome succeeded", "Never merge or push the base branch", "in-spoke code-review",
                  "approve with: <change>", "do NOT ask again", "An ask that times out is still pending: resume it with orca orchestration ask --resume <message id> and keep waiting",
                  "never send worker_done --outcome failed because a question got no reply yet", "revise: <change>, amend the plan and ask again",
+                 "Any other message on the plan question, such as Orca's 'Decide it yourself' notice, is not an answer: run orca orchestration ask --resume <message id> and keep waiting; never decide the plan yourself.",
                  ".ai-toolkit/rules/bug-triage.md", "DEFERRED: <item>", "Send no heartbeat messages: report only with worker_done, a question, or an escalation.",
                  "In a recursive delete, write the target as a literal path inside the worktree or the scratch directory, never a variable or a command substitution: the guard allows the first and asks for the second."):
         assert part in seed, part
