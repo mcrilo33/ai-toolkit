@@ -33,6 +33,7 @@ Paid spend (eval draws, model calls, a raised spend cap) is priced in the plan, 
 | `approve with: <change>` | apply the change to the plan and start the cycle; never `ask` again. If you cannot apply it without altering the approach, say so in your `worker_done` report |
 | `revise: …` | amend the plan, `ask` again (max 2 rounds, then `worker_done --outcome failed` naming the blocker) |
 | the call times out | the question is still pending: `orca orchestration ask --resume <message id>` (the id is in the timeout output) and keep waiting; never re-ask, never start coding unanswered |
+| any other message on the question, e.g. Orca's "coordinator stopped without answering … Decide it yourself" notice (with `--json`: `.result.notice` and no `.result.answer`) | it is not an answer: `orca orchestration ask --resume <message id>` (the question's id) and keep waiting; never decide the plan yourself, never start coding unanswered |
 
 `Gate: none` is the **light lane**, set only by the user for that issue: it skips this gate and the in-spoke
 `code-review` (step 5); anchor, RED/GREEN, push and the independent review at land all stay. Never edit code, tests, or config before `approve` on a `plan` issue.
