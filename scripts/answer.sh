@@ -39,7 +39,7 @@ body="$(printf '%s' "$last" | sed -n 's/^ANSWER:[[:space:]]*\(.*[^[:space:]]\)[[
 case "$(printf '%s' "$body" | tr '[:upper:]' '[:lower:]')" in
   approve) body=approve ;;
   approve*with*:*[![:space:]]*)   # only exactly `approve`, blanks, `with`, `:`, then a non-empty change
-    printf '%s' "$body" | grep -Eiq '^approve[[:space:]]+with[[:space:]]*:[[:space:]]*[^[:space:]]' || die "no usable ANSWER line: '$last'"
+    grep -Eiq '^approve[[:space:]]+with[[:space:]]*:[[:space:]]*[^[:space:]]' <<< "$body" || die "no usable ANSWER line: '$last'"
     body="approve with: $(printf '%s' "${body#*:}" | sed 's/^[[:space:]]*//')" ;;
   revise:*[![:space:]]*) body="revise: $(printf '%s' "${body#*:}" | sed 's/^[[:space:]]*//')" ;;
   human:*[![:space:]]*) [ "$mode" = attended ] || die "no usable ANSWER line: '$last'"; body="human: $(printf '%s' "${body#*:}" | sed 's/^[[:space:]]*//')"; rc=3 ;;

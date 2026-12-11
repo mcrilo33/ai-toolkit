@@ -26,5 +26,5 @@ while IFS= read -r p; do # '*' spans '/', and a leading '**/' also matches at th
   for g in "${globs[@]}"; do [[ $p == $g || $p == ${g#\*\*/} ]] && { bad+=" $p"; break; }; done
 done < <({ if [ "$chk" = 1 ]; then cat; else git -c core.quotePath=false diff --cached --name-status -M; fi; } | cut -f2- | tr '\t' '\n')
 [ -n "$bad" ] || exit 0
-printf '%s\n' "$msg" | grep -qE '^Test-Change: .*[^[:space:]]' && { echo "commit-msg: Test-Change commit touches test files:$bad" >&2; exit 0; }
+grep -qE '^Test-Change: .*[^[:space:]]' <<< "$msg" && { echo "commit-msg: Test-Change commit touches test files:$bad" >&2; exit 0; }
 echo "commit-msg: only a test: commit may change test files:$bad; split the test change into its own 'test(<scope>): ... #<n>' commit (or add a 'Test-Change: <why>' line)" >&2; exit 1

@@ -35,7 +35,7 @@ step=5; say "while away: #$A lands under auto, then #$B is dispatched and answer
 closed() { [ "$(ghe issue view "$A" --json state --jq .state)" = CLOSED ]; }
 wait_for 1500 closed || fail "#$A was not landed by the coordinator"
 git fetch -q origin; sha="$(git rev-parse origin/main)"; git cat-file -e "$sha:hello.py" || fail "origin/main lacks hello.py"
-ghe issue view "$A" --json comments --jq '.comments[].body' | grep -q "landed in $sha" || fail "#$A has no 'landed in $sha' comment"
+grep -q "landed in $sha" < <(ghe issue view "$A" --json comments --jq '.comments[].body') || fail "#$A has no 'landed in $sha' comment"
 wait_for 900 grep -q "#$B gate answered: " "$E/coord.log" 2> /dev/null || fail "answer.sh did not answer the gate of #$B"
 step=6; say "/coordinate attended: coordinator.sh --stop takes the Run back, the loop exits 0 'taken back by'"
 out="$(bash "$S/coordinator.sh" --stop --run "$run" 2>&1)" || fail "--stop: $out"

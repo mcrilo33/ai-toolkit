@@ -74,14 +74,14 @@ if [ -n "$A" ]; then
   step=7; say "landed: origin/main has the commit, CI green on that SHA, issue closed, branch/worktree/worker gone"
   git fetch -q --prune origin; sha="$(git rev-parse origin/main)"
   { [ "$(git rev-parse HEAD)" = "$sha" ] && git cat-file -e "$sha:hello.py" && git cat-file -e "$sha:tests/test_hello.py"; } || fail "main does not carry hello.py + its test"
-  ghe run list --commit "$sha" --json conclusion --jq '.[].conclusion' | grep -qx success || fail "no green CI run for $sha"
-  { [ "$(ghe issue view "$A" --json state --jq .state)" = CLOSED ] && ghe issue view "$A" --json comments --jq '.comments[].body' | grep -q "landed in $sha"; } || fail "issue $A not closed with the landed sha"
+  grep -qx success < <(ghe run list --commit "$sha" --json conclusion --jq '.[].conclusion') || fail "no green CI run for $sha"
+  { [ "$(ghe issue view "$A" --json state --jq .state)" = CLOSED ] && grep -q "landed in $sha" < <(ghe issue view "$A" --json comments --jq '.comments[].body'); } || fail "issue $A not closed with the landed sha"
   [ -z "$(git ls-remote --heads origin "$br")" ] || fail "remote branch $br still exists"
   [ "$(orca_json worktree list --repo "path:$G" | jq "[.result.worktrees[] | select(.linkedIssue == $A)] | length")" = 0 ] && [ ! -d "$wt" ] || fail "worktree for issue $A still there"
 fi
 if [ -n "$B" ]; then
   step=9; say "negative path: issue #$B rejected by the review twice -> blocked, worker released, worktree kept"
-  ghe issue view "$B" --json state,labels --jq '.state + " " + ([.labels[].name] | join(","))' | grep -q '^OPEN .*blocked' || fail "issue $B is not open + blocked"
+  grep -q '^OPEN .*blocked' < <(ghe issue view "$B" --json state,labels --jq '.state + " " + ([.labels[].name] | join(","))') || fail "issue $B is not open + blocked"
   [ "$(ghe issue view "$B" --json comments --jq '[.comments[].body | select(startswith("round "))] | length')" = 2 ] || fail "expected exactly 2 review rounds on issue $B"
   orca_json worktree show --worktree "issue:$B" > /dev/null || fail "the worktree of blocked issue $B was not kept"
   [ "$(orca_json orchestration worker-list --run "$run" --terminal-state active | jq '.result.workers | length')" = 0 ] || fail "a worker is still active"

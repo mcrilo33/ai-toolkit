@@ -112,7 +112,7 @@ claude_env() {   # the environment of the claude process running in $wt
   done
   return 1
 }
-claude_env | grep -q "^OTEL_RESOURCE_ATTRIBUTES=spoke_run_id=$id" || fail "claude runs without the spoke_run_id OTel attribute"
+grep -q "^OTEL_RESOURCE_ATTRIBUTES=spoke_run_id=$id" < <(claude_env) || fail "claude runs without the spoke_run_id OTel attribute"
 orca_json worktree show --worktree issue:1 | jq -e '.result.worktree | .linkedIssue == 1 and .workspaceStatus == "in-progress"' > /dev/null || fail "issue 1 is not linked in-progress"
 
 step=5; say "PLAN gate: the worker asks before coding; ${E2E_ANSWER:-auto} answer"
@@ -140,7 +140,7 @@ grep -q '^SUMMARY: ' "$E/coord.log" || fail "no review verdict in the coordinato
 
 step=7; say "landed: main ff + pushed, issue closed, branch/worktree gone, worker released"
 [ "$(git -C "$S.git" show main:hello.txt | head -n 1)" = hello ] || fail "origin/main has no hello.txt"
-[ -z "${E2E_NEGATIVE:-}" ] || git -C "$S.git" show main:hello.txt | grep -qx world || fail "the review round was not applied"
+[ -z "${E2E_NEGATIVE:-}" ] || grep -qx world < <(git -C "$S.git" show main:hello.txt) || fail "the review round was not applied"
 [ "$(git -C "$S" rev-parse HEAD)" = "$(git -C "$S.git" rev-parse main)" ] || fail "local main is not at origin/main"
 ! git -C "$S.git" rev-parse -q --verify "refs/heads/$br" > /dev/null || fail "remote branch $br still exists"
 grep -q "^issue close 1 -c landed in $(git -C "$S.git" rev-parse main)" "$E/gh.log" || fail "issue was not closed with the landed sha"
