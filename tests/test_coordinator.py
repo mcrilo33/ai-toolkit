@@ -2279,3 +2279,49 @@ def test_no_issue_is_dispatched_while_every_allowed_account_is_exhausted(C, tmp_
     r = C.go("--cap", "2", **ACCOUNTS)
     assert [a for a in C.stubs.calls("dispatch.sh") if a != ["--next", "--dry-run"]] == [] and "exhausted" in r.stdout
     assert (tmp_path / "state/run_t/requests/9").read_text() == "redo it\n"
+
+
+SESSION = "orca_session_id:0f0e-1"   # a sender that names no dispatch
+STALE = {   # a question with an empty payload, by sender: nobody live owns it
+    "dead-dispatch-sender": "dispatch:ctx_9", "session-sender": SESSION, "no-sender": None,
+}
+
+
+def asked(i, sender):   # an open question whose payload names no dispatch (#594)
+    return {"id": i, "type": "question", "run_id": "run_t", "thread_id": i, "sequence": ord(i[-1]), "body": "PLAN?", "from_handle": sender, "payload": "{}"}
+
+
+def inboxed(C, rows, n=None):
+    C.stubs.reply("orca.orchestration_inbox", json.dumps({"result": {"messages": rows}}), n=n)
+
+
+@pytest.mark.parametrize(("sender", "woken"), [*[pytest.param(s, ["msg_b", "i:0"], id=k) for k, s in STALE.items()], pytest.param("dispatch:ctx_1", [], id="live-dispatch-sender")])
+def test_wait_wakes_for_a_new_plan_behind_a_question_no_live_worker_owns(C, sender, woken):   # #594: it silenced every later decision; a live worker's still does (one bell per decision on screen)
+    inboxed(C, [asked("msg_a", sender)], n=1)
+    inboxed(C, [asked("msg_a", sender), asked("msg_b", "dispatch:ctx_1")], n=2)
+    r = C.go("--wait", "--seen", "msg_a", ORCA_TERMINAL_HANDLE="", COORD_WATCH_SEC=0, COORD_WATCH_MAX=2)
+    assert r.stdout.split() == woken
+
+
+@pytest.mark.parametrize("sender", [STALE["dead-dispatch-sender"], SESSION], ids=["dead-dispatch-sender", "session-sender"])
+def test_attended_rings_for_a_plan_behind_a_question_no_live_worker_owns(C, sender):   # #594
+    C.stubs.reply("answer.sh", WHY + "\n", rc=3)
+    C.mail([msg("question", "msg_b", question="PLAN?")])
+    inboxed(C, [asked("msg_a", sender)], n=1)
+    inboxed(C, [asked("msg_a", sender), asked("msg_b", "dispatch:ctx_1")])
+    assert sent(C, COORD_SWEEP_EVERY=99) == [line("plan", "msg_b")]
+
+
+def test_status_sets_a_question_naming_no_dispatch_apart_and_a_reply_still_dismisses_it(C):   # #594
+    inboxed(C, [asked("msg_a", SESSION), asked("msg_b", "dispatch:ctx_9"), asked("msg_c", "dispatch:ctx_1")])
+    out = C.go("--status", ORCA_TERMINAL_HANDLE="").stdout
+    assert "orphaned (no dispatch, not a decision): msg_a " in out and "\n  msg_a\n" not in out and "--reply msg_a" not in out
+    assert "\n  msg_c\n" in out and "msg_b" not in out
+    assert "PLAN?" in C.go("--show", "msg_a", ORCA_TERMINAL_HANDLE="").stdout
+    C.stubs.reply("orca.orchestration_worker_list", "boom", rc=1)
+    unreadable = C.go("--status", ORCA_TERMINAL_HANDLE="").stdout
+    assert all(f"\n  {i}\n" in unreadable for i in ("msg_a", "msg_b", "msg_c")) and "orphaned" not in unreadable   # Orca silent: kept
+    C.workers(C.row())
+    C.spool("msg_a", "revise: stale, dismissed")
+    C.go()
+    assert [arg(a, "--id") for a in C.calls("orca orchestration reply")] == ["msg_a"]
