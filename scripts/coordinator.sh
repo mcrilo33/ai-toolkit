@@ -143,11 +143,12 @@ yield() {   # exit 0 when another terminal holds the Run. $1 set = Orca already 
   local h; h="$(holder)"; [ -n "$h" ] || h="${1:+another terminal}"
   [ -z "$h" ] || [ "$h" = "${H:-}" ] || { log "Run $run taken back by $h: exiting; an unfinished batch replays to it"; exit 0; }
 }
-open_q() {   # the open questions a human can still answer, oldest first (Orca lists newest first, each with a sequence). Left out, read from Orca only: a question whose dispatch is no longer live on the Run, and a
+open_q() {   # the open questions a human can still answer, oldest first (Orca lists newest first, each with a sequence). Left out, read from Orca only: a question whose dispatch (payload.dispatchId, else a "dispatch:" sender) is no longer live on the Run, one that names none (nobody's gate, #594; $1 = all keeps it, marked orphan), and a
   local o live; o="$(pending | jq -c '.open | sort_by(.sequence // 0)')" || return 1; [ "$o" != "[]" ] || return 0   # permission request older than the relay's 540 s wait (a plan gate never ages out). Orca silent: kept
   live="$(wl 2> /dev/null | jq -c '[.result.workers[] | select(.dispatchStatus == "dispatched") | .dispatchId]' 2> /dev/null)" || live=null
-  jq -c --argjson live "${live:-null}" --argjson now "$(date +%s)" '.[] | (.payload // "{}" | if type == "string" then fromjson else . end) as $p
-    | select(($live == null or ($p.dispatchId // null) == null or ($live | index($p.dispatchId)) != null)
+  jq -c --argjson live "${live:-null}" --argjson now "$(date +%s)" --arg all "${1:-}" '.[] | (.payload // "{}" | if type == "string" then fromjson else . end) as $p
+    | ($p.dispatchId // (.from_handle // "" | select(startswith("dispatch:")) | ltrimstr("dispatch:")) // null) as $d | ($live != null and $d == null) as $orphan | . + {orphan: $orphan}
+    | select(($live == null or ($orphan and $all == "all") or ($d != null and ($live | index($d)) != null))
       and ((($p.question // .body // "") | test("^\\s*PERMISSION REQUEST") | not) or ((try ((.created_at | sub(" "; "T") | sub("\\.[0-9]+"; "") | sub("Z?$"; "Z") | fromdateiso8601)) catch $now) >= $now - 540)))' <<< "$o"
 }
 blocked_q() { gh issue list --label blocked ${DISPATCH_LABEL:+--label "$DISPATCH_LABEL"} --state open --limit 100 --json number,title,labels | jq -r '[.[] | select(.labels | map(.name) | index("hold") | not)] | sort_by(.number)[] | "\(.number)\t\(.title)"'; }   # hold = parked on purpose
@@ -191,7 +192,7 @@ handover_line() {   # #574: past the threshold, the calling session's one cue to
   ! me="$(orca_self 2> /dev/null)" || echo "predecessor: $me $t"   # #578: the successor's prompt carries it
 }
 if [ "$status" = 1 ] || [ -n "$show_id" ]; then   # read-only: the Run, its live workers, and the questions nobody has replied to; --show: one of them whole
-  [ -n "$run" ] || run="$(orca_json orchestration run-current --full | jq -r '.result.run.id // empty')"; if [ -n "$show_id" ]; then m="$(open_q | jq -c --arg i "$show_id" 'select(.id == $i)')" && [ -n "$m" ] || die "no open question $show_id on run $run"; show_q "$(question_of "$m")" 1000000; exit 0; fi
+  [ -n "$run" ] || run="$(orca_json orchestration run-current --full | jq -r '.result.run.id // empty')"; if [ -n "$show_id" ]; then m="$(open_q all | jq -c --arg i "$show_id" 'select(.id == $i)')" && [ -n "$m" ] || die "no open question $show_id on run $run"; show_q "$(question_of "$m")" 1000000; exit 0; fi
   log "run: $run"; h="$(holder)"; echo "held by: $(if m="$(live_hold eq "$h")"; then echo "coordinator.sh ($m), terminal $h"; elif [ -n "$h" ]; then echo "a session ($h)"; else echo nobody; fi)"
   handover_line   # near the top: a long output is cut from the end
   lm="$(live_hold ne "")" || { echo "no coordinator.sh loop is running for this Run"; [ ! -s "$(spool_dir "$run")/loop.log" ] || { echo "its last log lines:"; tail -n 3 "$(spool_dir "$run")/loop.log" | LC_ALL=C tr -d '\000-\010\013-\037\177' | sed 's/^/  /'; }; }; q=""; for f in "$(spool_dir "$run")/replies"/*; do [ ! -f "$f" ] || q="$q${f##*/} "; done; [ -z "$q" ] || echo "replies queued in the spool: $q"
@@ -203,13 +204,13 @@ if [ "$status" = 1 ] || [ -n "$show_id" ]; then   # read-only: the Run, its live
     echo "  $d $w $v $a, silent ${age:-?}m${tcall:+, tool call running ${tcall}m}$([ "${how:-}" != wait ] || echo ", waits on a prompt only a human can answer")"; done || echo "  (Orca did not answer)"
   { [ -z "$lm" ] || ! read -r li _ lt 2> /dev/null < "$(spool_dir "$run")/landing"; } || echo "landing #$li since $lt"   # only a live loop can be landing: a file left by a killed one is not shown
   echo "queue (the order to present it):"
-  oq="$(open_q)"; mine=""; hov=""; hfile="$(spool_dir "$run")/handed"; nl=$'\n'   # one jq for the whole queue: id, payload question, body, each NUL-ended (a spawn per question and field is what made --status slow)
+  oq="$(open_q all)"; mine=""; hov=""; hfile="$(spool_dir "$run")/handed"; nl=$'\n'   # one jq for the whole queue: id, payload question, body, each NUL-ended (a spawn per question and field is what made --status slow)
   while IFS= read -r -d '' id && IFS= read -r -d '' q && IFS= read -r -d '' b; do q="${q%"${q##*[!"$nl"]}"}"; b="${b%"${b##*[!"$nl"]}"}"; [ -n "$q" ] || q="$b"   # question_of's rule: the payload question, else the body, trailing newlines dropped
     if by_loop "$id" "$q"; then mine="$mine $id"; continue; fi
     if is_perm "$q"; then k=p; else k=q; fi; if grep -qxF "$k:$id" "$hfile" 2> /dev/null; then hov="$hov $id"; continue; fi   # handed over to the webhook (#546): not a decision to present
     echo "  $id"; show_q "$q"
     if is_perm "$q"; then echo "    reply: $(replycmd "$id" allow)   (or deny)"; else echo "    reply: $(replycmd "$id")   (or 'approve with: <change>' / 'revise: <change>')"; fi
-  done < <(jq -j '(.payload // "{}" | if type == "string" then fromjson else . end) as $p | [.id, ($p.question // ""), (.body // "")] | map(tostring | gsub("\u0000"; "") + "\u0000") | add' <<< "$oq")
+  done < <(jq -j 'select(.orphan | not) | (.payload // "{}" | if type == "string" then fromjson else . end) as $p | [.id, ($p.question // ""), (.body // "")] | map(tostring | gsub("\u0000"; "") + "\u0000") | add' <<< "$oq")
   me="$(gh api user --jq .login 2> /dev/null)" || me=""   # the reason is the loop's own last "blocked:" comment (this gh login): the repo may be public, any other author's text is not shown
   bq="$(blocked_q || true)"; while IFS=$'\t' read -r n t <&3; do   # one line each, no control byte, capped: the text is somebody else's, it must not forge a queue item or move the cursor
     [ -n "$n" ] || continue   # the here-string of an empty list is one empty line
@@ -222,6 +223,7 @@ if [ "$status" = 1 ] || [ -n "$show_id" ]; then   # read-only: the Run, its live
     echo "    decide: read the report (gh issue view $n --comments), then the next round: bash $here/coordinator.sh --run $run --dispatch $n '<guidance>'; or land (it removes the worktree and its gitignored artefacts): gh issue view $n --json body -q .body | sed 's/^Land:.*/Land: auto/' | gh issue edit $n --body-file -  then  --dispatch $n 'address: send worker_done again'"; done
   [ -z "$hov" ] || echo "handed over to the webhook:$hov"   # not decisions: the receiver answers them (--reply), the first answer wins
   [ -z "$mine" ] || echo "being answered by the loop:$mine"   # not decisions: no text, no reply command
+  orph="$(jq -r 'select(.orphan) | .id' <<< "$oq" | tr '\n' ' ')"; [ -z "$orph" ] || echo "orphaned (no dispatch, not a decision): $orph(read: --show <id>; dismiss: --reply <id> 'revise: <why>')"
   [ -z "$main_kind" ] || { echo "awaiting main:"; awaiting_q open | jq -r '.[] | "\(.number)\t\(.title)"' | while IFS=$'\t' read -r n t; do
     pr="$(pr_of "$n" 2> /dev/null)" || pr="{}"   # the PR url and a requested change: the human's to decide when the PR is the rolling one
     echo "  #$n $(printf '%s' "$t" | LC_ALL=C tr -d '\000-\037\177' | cut -c1-120): $(jq -r '.url // "no PR found"' <<< "$pr")$(! pr_changes_requested "$pr" || echo " (changes requested)")"; done; } || true
@@ -419,7 +421,7 @@ redispatch() {   # $1 = max rounds, $2 = spec, $3 = why blocked once the rounds 
 drain_replies() {   # send the queued human replies as the bound consumer. Dropped: a malformed body, a question seen answered, one open_q no longer lists (its dispatch is not live, a permission request past the relay's 540 s),
   local f id body q pend kind oq oqok=1 out tries code shown lc='^(approve with: +[Cc]ode:?[[:space:]]+)[^[:space:]]+(.*)$'   # or (page not full) unknown, or a send that failed COORD_REPLY_TRIES times (its count is line 2 of the spool file). Kept and retried: a failed send under the bound, or an id the full inbox page does not show (it may be older than the page)
   ls "$sd/replies"/* > /dev/null 2>&1 || return 0
-  pend="$(pending)" || return 0; oq="$(open_q)" || oqok=0   # Orca silent on the live workers: open_q keeps everything, as here
+  pend="$(pending)" || return 0; oq="$(open_q all)" || oqok=0   # Orca silent on the live workers: open_q keeps everything, as here
   for f in "$sd/replies"/*; do
     [ -f "$f" ] || continue
     id="${f##*/}"; body="$(head -n 1 "$f")"; q="$(jq -c --arg i "$id" '[.open[] | select(.id == $i)][0] // empty' <<< "$pend")"
