@@ -223,7 +223,7 @@ if [ "$status" = 1 ] || [ -n "$show_id" ]; then   # read-only: the Run, its live
     echo "    decide: read the report (gh issue view $n --comments), then the next round: bash $here/coordinator.sh --run $run --dispatch $n '<guidance>'; or land (it removes the worktree and its gitignored artefacts): gh issue view $n --json body -q .body | sed 's/^Land:.*/Land: auto/' | gh issue edit $n --body-file -  then  --dispatch $n 'address: send worker_done again'"; done
   [ -z "$hov" ] || echo "handed over to the webhook:$hov"   # not decisions: the receiver answers them (--reply), the first answer wins
   [ -z "$mine" ] || echo "being answered by the loop:$mine"   # not decisions: no text, no reply command
-  orph="$(jq -r 'select(.orphan) | .id' <<< "$oq" | tr '\n' ' ')"; [ -z "$orph" ] || echo "orphaned (no dispatch, not a decision): $orph(read: --show <id>; dismiss: --reply <id> 'revise: <why>')"
+  orph="$(jq -r 'select(.orphan) | .id' <<< "$oq" | tr '\n' ' ')"; [ -z "$orph" ] || echo "orphaned (no dispatch, not a decision): $orph(read: --show <id>; dismiss: --reply <id> 'revise: <why>', or deny for a permission request)"
   [ -z "$main_kind" ] || { echo "awaiting main:"; awaiting_q open | jq -r '.[] | "\(.number)\t\(.title)"' | while IFS=$'\t' read -r n t; do
     pr="$(pr_of "$n" 2> /dev/null)" || pr="{}"   # the PR url and a requested change: the human's to decide when the PR is the rolling one
     echo "  #$n $(printf '%s' "$t" | LC_ALL=C tr -d '\000-\037\177' | cut -c1-120): $(jq -r '.url // "no PR found"' <<< "$pr")$(! pr_changes_requested "$pr" || echo " (changes requested)")"; done; } || true
