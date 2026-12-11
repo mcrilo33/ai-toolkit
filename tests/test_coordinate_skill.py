@@ -231,10 +231,10 @@ def test_a_finished_land_human_round_is_presented_as_two_levels_with_a_three_opt
     ("rules/operational-gotchas.md", ["aws sso login", "aws sts get-caller-identity", "through its `ask`", "No code within about 10 minutes", "a spoke restarts the flow",
                                     "gcloud auth login --update-adc --no-launch-browser", "localhost:8085", "mkfifo", "pgrep -fl 'auth login'", "approve with: code <code>"]),
     ("skills/coordinate/SKILL.md", ["never tells the worker to \"escalate\"", "goes back verbatim", "approve with: code <code>", "operational-gotchas", "never as `done`", "nothing to pass back", "never a lasting secret or token", "add `code ` to a bare one"]),
-    ("skills/solo-cycle/SKILL.md", ["grep -m1 '^SPEND_APPROVE_USD='", "never `Read` or `cat`"]),
+    ("skills/solo-cycle/SKILL.md", ["grep -m1 '^SPEND_APPROVE_USD='", "never `Read` or `cat`", "prepaid provider account", "never mid-round", "never print the key"]),
     ("agents/bug-scoper.md", ["grep -m1 '^UPSTREAM_REPO='", "grep -m1 '^DISPATCH_LABEL='", "never `Read` or `cat`"]),
     ("agents/followup-scoper.md", ["grep -m1 '^UPSTREAM_REPO='", "grep -m1 '^DISPATCH_LABEL='", "never `Read` or `cat`"]),
-    ("rules/on-demand/afk-answering.md", ["the human is away", "worker_done --outcome failed"]),
+    ("rules/on-demand/afk-answering.md", ["the human is away", "worker_done --outcome failed", "provider-account action", "whatever its priced total"]),
 ])
 def test_the_land_human_footer_is_taught_where_issues_are_filed_worked_and_documented(path, needles):
     text = (SHARED / path).read_text()
