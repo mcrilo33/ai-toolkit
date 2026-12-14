@@ -29,7 +29,8 @@ case "$1 $2 $*" in
     [ -z "$DURING" ] || [ -f "$STUB_DIR/during" ] || { touch "$STUB_DIR/during"; sh -c "$DURING" || exit 1; } ;;
   "run list "*--commit*) [ -z "$BY_COMMIT" ] || { printf '%s' "$BY_COMMIT"; exit 0; } ;;
   "run list "*--workflow*)
-    gh "$@" | jq -c --arg s "$(cat "$STUB_DIR/dispatched" 2> /dev/null)" '. as $r | [(($s / "\\n")[] | select(. != "")) as $h | $r[] | . + {headSha: $h}]'
+    o="$(gh "$@")" || exit 1
+    printf '%s' "$o" | jq -c --arg s "$(cat "$STUB_DIR/dispatched" 2> /dev/null)" '. as $r | [(($s / "\\n")[] | select(. != "")) as $h | $r[] | . + {headSha: $h}]'
     exit ;;
 esac
 exec gh "$@"
@@ -288,6 +289,20 @@ def test_only_a_run_of_the_dispatched_workflow_counts_as_the_tips_run(L, D, list
     r = D.go(RUN_LOST="1", BY_COMMIT=by_commit)   # a dispatched run never shows: without its own run, another workflow's green one is all there is
     assert r.returncode == rc and D.dispatches() == dispatched, r.stderr
     assert (main_sha(L) == L.tip) is listed
+
+
+PENDING = json.dumps([{"status": "in_progress", "conclusion": ""}])
+
+
+@pytest.mark.parametrize("looks", [["[]", PENDING, None], [None, "[]"]], ids=["after-the-run-is-found", "is-not-an-empty-look"])
+def test_a_failed_listing_starts_no_second_run(L, D, looks):   # None: that look at the workflow's listing fails
+    (L.tmp / "stubs/dispatched").write_text(f"{L.tip}\n")
+    for n, out in enumerate(looks, 1):
+        L.stubs.reply("gh.run_list", out or "", rc=int(out is None), n=n)
+    L.stubs.reply("gh.run_list", GREEN)
+    r = D.go(BY_COMMIT=GREEN, CI_TRIES=10)
+    assert r.returncode == 0 and D.dispatches() == [], r.stderr
+    assert main_sha(L) == L.tip
 
 
 def test_a_failing_dispatch_exits_4_naming_the_workflow_and_the_missing_trigger(L):
