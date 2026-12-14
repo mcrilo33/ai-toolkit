@@ -5,7 +5,7 @@
 # for them. The credential is checked against Langfuse first, then reaches docker through its environment, never argv.
 # `status` exits 1 when the collector is down and 3 when it is up but failing to export to Langfuse.
 set -euo pipefail
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+here="$(cd "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}." && pwd -P)"
 # shellcheck source=lib.sh
 . "$here/lib.sh"
 auth="${LANGFUSE_BASIC_AUTH:-}" pk="${LANGFUSE_PUBLIC_KEY:-}" sk="${LANGFUSE_SECRET_KEY:-}"  # the caller env only

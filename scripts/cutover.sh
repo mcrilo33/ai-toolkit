@@ -5,7 +5,7 @@
 # Rollback = `git reset --hard v1-final` (plus re-sync of the hub). Exit: 0 done, 1 error, 2 refused (nothing touched).
 set -euo pipefail
 # shellcheck source=lib.sh
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
+. "$(cd "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}." && pwd -P)/lib.sh"
 dry=0; push=0; v1=origin/main; co=.
 while [ $# -gt 0 ]; do
   case "$1" in

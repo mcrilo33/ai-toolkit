@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # ai-toolkit v2 shared helpers: source me. No `set` here, the caller owns the shell options.
-AI_TOOLKIT_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Every script finds its own directory as below, without a dirname process: ${p%"${p##*/}"} is the path less its last word ("" for a bare name), then ".".
+AI_TOOLKIT_LIB_DIR="$(cd "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}." && pwd)"
 
 die() { printf '%s: %s\n' "${0##*/}" "$*" >&2; exit 1; }
 warn() { printf '%s: warning: %s\n' "${0##*/}" "$*" >&2; }
@@ -23,7 +24,8 @@ _load_env_file() {
 # sit in settings/ in the ai-toolkit repo and next to scripts/ (.ai-toolkit/) in a synced target.
 load_env() {
   local d="$AI_TOOLKIT_LIB_DIR" root
-  root="${ORCA_ROOT_PATH:-$(dirname "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || echo .)")}"
+  root="${ORCA_ROOT_PATH:-}"
+  if [ -z "$root" ]; then root="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || echo ./.git)"; root="${root%/*}"; fi
   _load_env_file "${AI_TOOLKIT_LOCAL_ENV:-$root/.ai-toolkit/ai-toolkit.local.env}"
   if [ -n "${AI_TOOLKIT_ENV:-}" ]; then _load_env_file "$AI_TOOLKIT_ENV"
   elif [ -f "$d/../settings/ai-toolkit.env" ]; then _load_env_file "$d/../settings/ai-toolkit.env"
@@ -43,7 +45,7 @@ orca_mutate() {
   for _ in 1 2 3; do
     out="$(orca "$@" --retry-request "$rid" --json 2>"$err")" && rc=0 || rc=$?
     [ "$rc" -eq 0 ] && break
-    case "$out $(cat "$err")" in
+    case "$out $(< "$err")" in
       *runtime_unavailable* | *outcome_unknown* | *"closed the connection"*) sleep "${ORCA_RETRY_SLEEP:-2}" ;;
       *) break ;;
     esac
@@ -86,7 +88,7 @@ issue_of() {
 # caller fails closed instead of falling back to the cross-repo `issue:<n>` selector.
 worktree_of() {
   local main rows k
-  main="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")" || return 1
+  main="$(git rev-parse --path-format=absolute --git-common-dir)" || return 1; main="${main%/*}"
   rows="$(orca_json worktree list --repo "path:$main" 2> /dev/null | jq -c --arg p "$main" --argjson n "$1" \
     '.result.worktrees as $all | ([$all[] | select(.path == $p)][0].repoId) as $r | [$all[] | select(.repoId == $r and .linkedIssue == $n) | .path]')" \
     && [ -n "$rows" ] || { printf '%s: Orca could not list the worktrees of %s\n' "${0##*/}" "$main" >&2; return 1; }

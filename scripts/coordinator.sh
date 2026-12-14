@@ -26,10 +26,11 @@
 # rolling PR (it carries many issues: the human decides); an open PR without a decision, no PR found or a failed gh read -> left alone, read again at the next sweep.
 # A failed Orca read is one warning naming the call and its error code, retried at the next wake; an exit on an error is logged with its status and the failing command (attended: typed into the session), and --status says when no loop runs.
 set -euo pipefail
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+here="$(cd "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}." && pwd -P)"
 # shellcheck source=lib.sh
 . "$here/lib.sh"
-load_env
+gitdir="$(git rev-parse --path-format=absolute --git-common-dir 2> /dev/null)" || gitdir=./.git   # read once: the settings file and the cd below; --reply also runs outside a checkout
+ORCA_ROOT_PATH="${ORCA_ROOT_PATH:-${gitdir%/*}}" load_env
 login=""; orig=("$@")   # the arguments the re-exec on a new toolkit version starts again with
 run="${RUN:-}"; answer=""; position=0; cap="${CONCURRENCY_CAP:-3}"; until=""; drain=0; status=0; watch=0; seen_arg=""; seen_given=0; reply=0; reply_id=""; reply_body=""; park=0; park_id=""; stop=0; session=""; show_id=""; dreq=0; dreq_n=""; dreq_text=""; closing=0; close_id=""; close_tx=""
 while [ $# -gt 0 ]; do
@@ -74,7 +75,7 @@ telemetry() {   # #538: otel.sh status once (OTEL_CMD, else the toolkit's own, e
   o="$("$c" status 2> /dev/null)" || rc=$?; [ "$rc" != 0 ] || return 0
   if [ "$rc" = 3 ]; then echo "$o; the collector is up but failing to export to Langfuse, spoke telemetry may be lost"; else echo "down: spokes will not be measured; run $c up"; fi; return 1
 }
-cd "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+cd "${gitdir%/*}"
 
 log() { printf '%s coordinator: %s\n' "$(date +%H:%M:%S)" "$*"; }
 comment() { gh issue comment "$1" -b "$2" > /dev/null || warn "cannot comment on #$1"; }
@@ -114,16 +115,16 @@ gate_flag() { flag "$1" "GATE waiting: $(printf '%s' "$3" | tr '\n' ' ' | cut -c
 mins() { echo $((10#${1%:*} * 60 + 10#${1#*:})); }
 now_min() { mins "${AI_TOOLKIT_NOW:-$(date +%H:%M)}"; }
 
-pending() {   # {open: questions nobody has replied to (waiting for the human), answered: ids with a reply, truncated: the page was full}
+pending() {   # $1 = more jq, run on this object in the same process: {open: questions nobody has replied to (waiting for the human), answered: ids with a reply, truncated: the page was full}
   # shellcheck disable=SC2016  # okread's argument is a jq program
   okread -c --arg r "$run" '.result.messages as $all | [$all[] | select(.run_id == $r)] as $m   # a reply is a threaded message in the reply grammar (#558): Orca'\''s own free-prose notice on a question (same type and sender) is not one
     | def reply: (.body // "") | test("\\A(approve|allow|deny)\\z|\\A(approve with: |revise:)");
     {open: [$m[] | select(.type == "question") | select(. as $q | $m | any(.id != $q.id and .thread_id == $q.id and reply) | not)],
-       answered: [$m[] | select(.thread_id != null and .thread_id != .id and reply) | .thread_id], truncated: ($all | length >= 200)}' -- orchestration inbox --limit 200 --full
+       answered: [$m[] | select(.thread_id != null and .thread_id != .id and reply) | .thread_id], truncated: ($all | length >= 200)} '"${1:-}" -- orchestration inbox --limit 200 --full
 }
 silent() {   # $1 dispatch: "<minutes> <run|wait> [<background wait minutes>]": minutes since the newest sign of life (terminal output, liveness observation, heartbeat, never before dispatchedAt);
   # shellcheck disable=SC2016  # okread's argument is a jq program
-  okread -r --argjson now "$(date +%s)" '.result as $r   # wait = parked on a prompt only a human can answer, or Orca could not prove the worker (never "not waiting"); the third word: minutes since the turn ended on a background task that still runs (#555, #586: Orca drops backgroundWait when a turn starts), absent otherwise
+  okread -r '(now | floor) as $now | .result as $r   # wait = parked on a prompt only a human can answer, or Orca could not prove the worker (never "not waiting"); the third word: minutes since the turn ended on a background task that still runs (#555, #586: Orca drops backgroundWait when a turn starts), absent otherwise
     | ([($r.terminal.lastOutputAt, $r.projection.liveness.observedAt | select(. != null) / 1000), ($r.dispatch.lastHeartbeatAt, $r.dispatch.dispatchedAt | select(. != null) | sub(" "; "T") | sub("\\.[0-9]+"; "") | sub("Z?$"; "Z") | fromdateiso8601)] | max) as $t
     | "\(([(($now - $t) / 60) | floor, 0] | max)) \(if ($r.terminal == null or (($r.observation // {}) | has("agentWait") | not) or $r.observation.agentWait) then "wait" else "run" end) \([$r.projection.stage.backgroundWait.since | numbers | (($now - . / 1000) / 60) | floor][0] // "")"' -- orchestration worker-show --dispatch "$1" --full < /dev/null
 }
@@ -144,14 +145,13 @@ yield() {   # exit 0 when another terminal holds the Run. $1 set = Orca already 
   [ -z "$h" ] || [ "$h" = "${H:-}" ] || { log "Run $run taken back by $h: exiting; an unfinished batch replays to it"; exit 0; }
 }
 open_q() {   # the open questions a human can still answer, oldest first (Orca lists newest first, each with a sequence). Left out, read from Orca only: a question whose dispatch (payload.dispatchId, else a "dispatch:" sender) is no longer live on the Run, one that names none (nobody's gate, #594; $1 = all keeps it, marked orphan), and a
-  local o live; o="$(pending | jq -c '.open | sort_by(.sequence // 0)')" || return 1; [ "$o" != "[]" ] || return 0   # permission request older than the relay's 540 s wait (a plan gate never ages out). Orca silent: kept
-  live="$(wl 2> /dev/null | jq -c '[.result.workers[] | select(.dispatchStatus == "dispatched") | .dispatchId]' 2> /dev/null)" || live=null
-  jq -c --argjson live "${live:-null}" --argjson now "$(date +%s)" --arg all "${1:-}" '.[] | (.payload // "{}" | if type == "string" then fromjson else . end) as $p
+  local o; o="$(pending '| .open | sort_by(.sequence // 0)')" || return 1; [ "$o" != "[]" ] || return 0   # permission request older than the relay's 540 s wait (a plan gate never ages out). Orca silent: kept
+  { printf '%s\n' "$o"; wl 2> /dev/null || echo null; } | jq -nc --arg all "${1:-}" 'input as $q | input as $w | (now | floor) as $now | ($w | try [.result.workers[] | select(.dispatchStatus == "dispatched") | .dispatchId] catch null) as $live | $q[] | (.payload // "{}" | if type == "string" then fromjson else . end) as $p
     | ($p.dispatchId // (.from_handle // "" | select(startswith("dispatch:")) | ltrimstr("dispatch:")) // null) as $d | ($live != null and $d == null) as $orphan | . + {orphan: $orphan}
     | select(($live == null or ($orphan and $all == "all") or ($d != null and ($live | index($d)) != null))
-      and ((($p.question // .body // "") | test("^\\s*PERMISSION REQUEST") | not) or ((try ((.created_at | sub(" "; "T") | sub("\\.[0-9]+"; "") | sub("Z?$"; "Z") | fromdateiso8601)) catch $now) >= $now - 540)))' <<< "$o"
+      and ((($p.question // .body // "") | test("^\\s*PERMISSION REQUEST") | not) or ((try ((.created_at | sub(" "; "T") | sub("\\.[0-9]+"; "") | sub("Z?$"; "Z") | fromdateiso8601)) catch $now) >= $now - 540)))'
 }
-blocked_q() { gh issue list --label blocked ${DISPATCH_LABEL:+--label "$DISPATCH_LABEL"} --state open --limit 100 --json number,title,labels | jq -r '[.[] | select(.labels | map(.name) | index("hold") | not)] | sort_by(.number)[] | "\(.number)\t\(.title)"'; }   # hold = parked on purpose
+blocked_q() { gh issue list --label blocked ${DISPATCH_LABEL:+--label "$DISPATCH_LABEL"} --state open --limit 100 --json number,title,labels | jq -r --arg ids "${1:-}" '[.[] | select(.labels | map(.name) | index("hold") | not)] | sort_by(.number)[] | if $ids == "" then "\(.number)\t\(.title)" else "b:\(.number)" end'; }   # $1 = ids: one queue id a line instead of number and title; hold = parked on purpose
 round_q() {   # "<n>\t<title>" of each finished Land: human round (the human decides): the footer says human, the loop's last comment says "Round finished", and Orca shows no dispatched worker on it (the issue each dispatch was given by dispatch.sh, not the worker's own link)
   local c lw live d n t cm
   c="$(gh issue list --state open ${DISPATCH_LABEL:+--label "$DISPATCH_LABEL"} --limit 100 --json number,title,body,labels | jq -r '.[] | select((.labels | map(.name) | index("blocked") | not) and ((.body // "") | split("\n") | map(select(test("^Land:"))) | last // "" | ascii_downcase | test("^land:\\s*human\\s*$"))) | "\(.number)\t\(.title)"')" || return 1
@@ -166,7 +166,7 @@ round_q() {   # "<n>\t<title>" of each finished Land: human round (the human dec
 }
 awaiting_q() { gh issue list --label "$AWAITING_LABEL" --state "$1" --limit 100 --json number,title,state,labels; }   # $1 open|all: the issues waiting for their merge into MAIN_BRANCH (all: GitHub may have closed one with its PR's Closes)
 queue_ids() {   # the decisions waiting for the human, in the order to present them, one word each: q:<message id> (a plan: a worker waits, a slot is held) or p:<message id> (a permission request), then b:<issue> (blocked; a review that kept rejecting is one)
-  local q h; q="$(open_q | jq -r '"\(if ((.payload // "{}" | if type == "string" then fromjson else . end).question // .body // "") | test("^\\s*PERMISSION REQUEST") then "p" else "q" end):\(.id)"')" || return 1; printf '%s\n%s\n' "$q" "$bids" | sed '/^$/d' | { h="$(spool_dir "$run")/handed"; if [ -s "$h" ]; then grep -vxFf "$h" || true; else cat; fi; }   # the blocked ids are the last read (see notify_queue); a decision handed over to the webhook (#546) is no longer waiting for this session
+  local q f h=""; q="$(open_q | jq -r '"\(if ((.payload // "{}" | if type == "string" then fromjson else . end).question // .body // "") | test("^\\s*PERMISSION REQUEST") then "p" else "q" end):\(.id)"')" || return 1; f="$(spool_dir "$run")/handed"; [ ! -f "$f" ] || h=$'\n'"$(< "$f")"$'\n'; for q in $q $bids; do [[ $h == *$'\n'"$q"$'\n'* ]] || echo "$q"; done   # the blocked ids are the last read (see notify_queue); a decision handed over to the webhook (#546) is no longer waiting for this session
 }
 hold() { held="$held $1 "; printf '%s\n' "$1" >> "$sd/held"; }   # $1 message id: left open for the human, in the loop's memory and in the spool for --status (a plan outside it is the loop's to answer)
 by_loop() { case "${lm%% *}" in attended | auto | away) ! is_perm "$2" && [ -f "$(spool_dir "$run")/held" ] && ! grep -qxF "$1" "$(spool_dir "$run")/held" ;; *) false ;; esac; }   # $1 message id, $2 its question, $lm the live loop's mode (none, human or no held file, e.g. an older loop: every open question is the human's)
@@ -180,7 +180,7 @@ fi
 agent_on() { orca_json agent list 2> /dev/null | jq -er --argjson k "$1" '[.result.agents[] | select(.paneKey as $p | any($k[]; . != null and . == $p)) | .orcaSessionId // empty] | if length == 1 then .[0] else empty end' 2> /dev/null; }   # $1 JSON array of pane keys: the Orca session id of the one agent on them; none or several = status 1
 orca_self() { [ -z "${ORCA_AGENT_SESSION_ID:-}" ] || { echo "$ORCA_AGENT_SESSION_ID"; return 0; }; [ -n "${ORCA_PANE_KEY:-}" ] && agent_on "$(jq -cn --arg k "$ORCA_PANE_KEY" '[$k]')"; }   # the calling session's Orca id: a chat has it in its environment, a terminal session is the agent on its own pane
 agent_in() { local k; k="$(orca_json terminal show --terminal "$1" 2> /dev/null | jq -ec '.result.terminal // .result | ["\(.tabId):\(.leafId)", .recordedPaneKey]' 2> /dev/null)" && agent_on "$k"; }   # $1 terminal handle: its agent's Orca session id
-record_attended() { local d; d="$(spool_dir "$run")"; [ -n "$1" ] || { rm -f "$d/attended"; return 0; }; (umask 077; mkdir -p "$d"; printf '%s\n' "$1" > "$d/attended"); }   # $1 Orca session id, "" = nobody known: the attach record
+record_attended() { local d; d="$(spool_dir "$run")"; [ -n "$1" ] || { [ ! -e "$d/attended" ] || rm -f "$d/attended"; return 0; }; (umask 077; mkdir -p "$d"; printf '%s\n' "$1" > "$d/attended"); }   # $1 Orca session id, "" = nobody known: the attach record
 handover_line() {   # #574: past the threshold, the calling session's one cue to hand over (the /coordinate skill's Handover); no id, transcript or usage = unknown = nothing. fromjson?: the transcript may be mid-write
   local f n="" t="" me; [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || return 0
   for f in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"$CLAUDE_CODE_SESSION_ID".jsonl; do
@@ -234,14 +234,14 @@ fi
 
 evlast() { local n; n="$(tail -n 1 "$(spool_dir "$run")/events" 2> /dev/null | cut -d' ' -f1)" || n=0; [[ $n =~ ^[0-9]+$ ]] && echo "$n" || echo 0; }   # the number of the loop's last event, 0 = none
 parked_of() {   # $1 the queue's ids (k:id words): the ids parked with --park that are still queued, as ' id id '. One that left the queue is dropped from the spool (read once, rewritten through a per-process temp file and mv, never in place, so only a --park landing in those few milliseconds can be lost), so an issue number that comes back is a new decision (#590)
-  local f cur i p=""; f="$(spool_dir "$run")/parked"; cur="$(cat "$f" 2> /dev/null)"; [ -n "$cur" ] || { echo " "; return 0; }
+  local f cur i p=""; f="$(spool_dir "$run")/parked"; cur=""; [ ! -f "$f" ] || cur="$(< "$f")"; [ -n "$cur" ] || { echo " "; return 0; }
   for i in $1; do case $'\n'"$cur"$'\n' in *$'\n'"${i#?:}"$'\n'*) p="$p${i#?:}"$'\n' ;; esac; done
   [ "$p" = "$cur"$'\n' ] || { printf '%s' "$p" > "$f.$$" && mv "$f.$$" "$f"; }
   echo " ${p//$'\n'/ }"
 }
 watch_queue() {   # $1 poll number: one look at the queue (#473). Sets $found to the id of a decision that is new since the last look, by notify_queue's rule (a permission request always; the rest only when nothing seen is still waiting). Status 1 = nothing new or a read failed: a failed read learns nothing, it is no empty baseline
   local all="" i k f b first=1 now="" pk; lm="$(live_hold ne "")" || lm=""
-  if [ "$bok" = 0 ] || [ $(($1 % ${COORD_WATCH_GH_EVERY:-12})) -eq 0 ]; then b="$(blocked_q | cut -f1 | sed 's/^/b:/')" || return 1; f="$(round_q | cut -f1 | sed 's/^/f:/')" || return 1; bids="$b"$'\n'"$f"; bok=1; fi   # gh is read every COORD_WATCH_GH_EVERY polls, not every poll
+  if [ "$bok" = 0 ] || [ $(($1 % ${COORD_WATCH_GH_EVERY:-12})) -eq 0 ]; then b="$(blocked_q ids)" || return 1; f="$(round_q | cut -f1 | sed 's/^/f:/')" || return 1; bids="$b"$'\n'"$f"; bok=1; fi   # gh is read every COORD_WATCH_GH_EVERY polls, not every poll
   all="$(queue_ids | tr '\n' ' ')" || return 1
   for f in "$(spool_dir "$run")/requests"/*; do [ ! -f "$f" ] || case "$(sed -n 2p "$f")" in "" | "waiting: "*) ;; *) all="$all r:${f##*/} " ;; esac; done   # a dispatch request refused for a reason the human must act on; one that only waits (named(): "waiting: ") starts on its own
   all=" $all"; for f in "$(spool_dir "$run")/replies"/*; do [ ! -f "$f" ] || all="${all/ [qp]:${f##*/} / }"; done   # a decision answered with --reply stays open in Orca until the loop's next wake: it is no longer waiting
@@ -420,7 +420,7 @@ redispatch() {   # $1 = max rounds, $2 = spec, $3 = why blocked once the rounds 
 
 drain_replies() {   # send the queued human replies as the bound consumer. Dropped: a malformed body, a question seen answered, one open_q no longer lists (its dispatch is not live, a permission request past the relay's 540 s),
   local f id body q pend kind oq oqok=1 out tries code shown lc='^(approve with: +[Cc]ode:?[[:space:]]+)[^[:space:]]+(.*)$'   # or (page not full) unknown, or a send that failed COORD_REPLY_TRIES times (its count is line 2 of the spool file). Kept and retried: a failed send under the bound, or an id the full inbox page does not show (it may be older than the page)
-  ls "$sd/replies"/* > /dev/null 2>&1 || return 0
+  set -- "$sd/replies"/*; [ -e "$1" ] || return 0
   pend="$(pending)" || return 0; oq="$(open_q all)" || oqok=0   # Orca silent on the live workers: open_q keeps everything, as here
   for f in "$sd/replies"/*; do
     [ -f "$f" ] || continue
@@ -664,7 +664,7 @@ fill() {   # dispatch ready issues until $cap workers are live; ready=0 once --n
       issue="$n"; disp=""; wtp=""; block "dispatch failed: $(tail -n 1 <<< "$out")"
     fi
   done
-  if [ $((live + nd)) -gt 0 ]; then rm -f "$sd/idle"; elif [ "$ready" = 0 ] && [ ! -e "$sd/idle" ]; then event idle; : > "$sd/idle"; fi   # #588: the move into idle, once: nothing ready and no live worker. The marker outlives a restart or re-exec of the loop; a failed dispatch (ready=1) changes nothing
+  if [ $((live + nd)) -gt 0 ]; then [ ! -e "$sd/idle" ] || rm -f "$sd/idle"; elif [ "$ready" = 0 ] && [ ! -e "$sd/idle" ]; then event idle; : > "$sd/idle"; fi   # #588: the move into idle, once: nothing ready and no live worker. The marker outlives a restart or re-exec of the loop; a failed dispatch (ready=1) changes nothing
 }
 sweep() {   # a worker without worker_done whose process exited (and was not relaunched), or that is alive but silent for COORD_IDLE_MIN minutes: one relaunch, then blocked
   local d age how open r tcall waited
@@ -760,7 +760,7 @@ announce() {   # away: POST each decision the loop left open ($held) and each bl
   fi
 }
 notify_queue() {   # attended: tell the session of a decision that was not queued at the last look, once: the first one when nothing that was waiting at the last look still is, and every permission request (it expires in 9 minutes); the ids last seen live in $seen (no file); a failed read or send changes nothing, the next wake looks again. A question counts once THIS loop left it open or found it open at its start ($held): one that arrived while it was busy (a land) may still be answered by it, a routine event.
-  [ "$answer" = attended ] || [ "$answer" = away ] || return 0; local now i all k pk first=0 fail=0; [ "$bdirty" = 0 ] || { bids="$(blocked_q | cut -f1 | sed 's/^/b:/')" || return 0; bdirty=0; }   # the blocked list is read again only after a sweep or when this loop blocked something
+  [ "$answer" = attended ] || [ "$answer" = away ] || return 0; local now i all k pk first=0 fail=0; [ "$bdirty" = 0 ] || { bids="$(blocked_q ids)" || return 0; bdirty=0; }   # the blocked list is read again only after a sweep or when this loop blocked something
   [ "$answer" != away ] || { announce; return 0; }
   [ "$handover" = 0 ] || announce   # #546: what nobody answered in time goes to the webhook first, and is then no longer this session's
   all="$(queue_ids | tr '\n' ' ')" || return 0; now=""; first=1; pk="$(parked_of "$all")"; for i in $seen; do case "$pk" in *" ${i#?:} "*) continue ;; esac; case " $all " in *" $i "*) first=0 ;; esac; done; for i in $all; do k="${i%%:*}"; [ "$k" = b ] || case " $held " in *" ${i#?:} "*) ;; *) continue ;; esac; now="$now$i "
@@ -781,8 +781,8 @@ autosync() {   # at a wake, where no land, dispatch or answer is under way: sync
   log "toolkit $tv0 -> $now: re-exec"; rm -f "$errf"   # the EXIT trap does not run on exec; holder.$$ stays valid, the pid is the same
   exec bash "$here/coordinator.sh" ${orig[@]+"${orig[@]}"} --run "$run"   # --run last wins: a loop started without one keeps the Run it created
 }
-tick=0; empties=0; seen=""; sent=" "; bseen=" "; bids=""; bdirty=1; held=""; if ids="$(open_q | jq -r .id | tr '\n' ' ')"; then held=" $ids"; tr ' ' '\n' <<< "$ids" | sed '/^$/d' > "$sd/held"; fi; start="$(now_min)"; budget=0
-[ -z "$until" ] || budget=$(((($(mins "$until") - start) + 1440) % 1440))
+tick=0; empties=0; seen=""; sent=" "; bseen=" "; bids=""; bdirty=1; held=""; if ids="$(open_q | jq -r .id)"; then held=" ${ids//$'\n'/ } "; if [ -n "$ids" ]; then echo "$ids"; fi > "$sd/held"; fi; start=0; budget=0
+[ -z "$until" ] || { start="$(now_min)"; budget=$(((($(mins "$until") - start) + 1440) % 1440)); }
 while :; do
   tick=$((tick + 1)); yield
   if [ -n "$until" ] && [ $((($(now_min) - start + 1440) % 1440)) -ge "$budget" ]; then
@@ -794,9 +794,9 @@ while :; do
   if [ "$drain" = 1 ] && [ "$ready" = 0 ] && [ "$(wl | nlive)" = 0 ]; then log "drained"; event drained; break; fi
   drain_replies
   rc=0; wait_ms="${COORD_WAIT_MS:-300000}"   # 30 s while a question waits for the human: its reply is picked up soon
-  [ "$(pending | jq '.open | length')" -eq 0 ] 2> /dev/null || wait_ms="${COORD_WAIT_PENDING_MS:-30000}"
+  [ "$(pending '| .open | length')" -eq 0 ] 2> /dev/null || wait_ms="${COORD_WAIT_PENDING_MS:-30000}"
   out="$(orca_json orchestration check --run "$run" --terminal "$H" --wait --types question,worker_done,escalation --timeout-ms "$wait_ms" --full 2> "$errf")" || rc=$?
-  case "$out$(cat "$errf")" in *consumer_fenced*) yield fenced ;; esac
+  case "$out$(< "$errf")" in *consumer_fenced*) yield fenced ;; esac
   msgs="$(jq -c '.result.messages[]?' <<< "$out" 2> /dev/null)" || msgs=""
   if [ -z "$msgs" ]; then
     empties=$((empties + 1)); [ "$rc" = 0 ] || sleep "${AI_TOOLKIT_POLL:-3}"

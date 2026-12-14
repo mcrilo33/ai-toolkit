@@ -3,7 +3,7 @@
 # worker's permission question) for the coordinator (coordinator.sh --reply calls this). Only the Run's bound terminal can reply (Orca attests terminal identity), so the answer is one file per question (name =
 # message id, content = the reply line) in a 0700 dir outside every worktree; the coordinator loop sends it at its next wake. Needs no Orca.
 set -euo pipefail
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+here="$(cd "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}." && pwd -P)"
 # shellcheck source=lib.sh
 . "$here/lib.sh"
 run="${1:-}"; id="${2:-}"; body="${3:-}"

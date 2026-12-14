@@ -3,7 +3,7 @@
 # (never zsh). A failure exits 2 with the tool output on stderr, back to the model. An empty knob is off, a missing binary is skipped. A project-root .venv/bin is put first on PATH for the knobs (pyright ignores VIRTUAL_ENV). Fail-open: the edit is made, a crash is no finding.
 set -Euo pipefail
 # shellcheck source=../../scripts/lib.sh
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../scripts" && pwd)/lib.sh"
+. "$(cd "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}../../scripts" && pwd)/lib.sh"
 f="$(jq -r '.tool_input.file_path // empty' <<<"$(cat)")"
 [ -f "$f" ] || exit 0
 case "$f" in

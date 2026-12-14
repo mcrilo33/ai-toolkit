@@ -16,7 +16,7 @@
 # is ignored silently, so a CLI rename of the setting would fail open with green tests; the environment variable is a second switch that does not depend on that key. On a CLI bump re-run the probe for each switch alone:
 # ask `claude -p --setting-sources "" --strict-mcp-config` (plus the switch) whether its context holds a MEMORY.md index. --bare is no option: it needs an API key, the gates run on a login.
 set -euo pipefail
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+here="$(cd "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}." && pwd -P)"
 # shellcheck source=lib.sh
 . "$here/lib.sh"
 load_env

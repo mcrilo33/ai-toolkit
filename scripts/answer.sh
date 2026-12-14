@@ -6,7 +6,7 @@
 # that approves its plan. Auto-memory is switched off twice, independently: --settings autoMemoryEnabled=false and CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 in the environment (an unknown settings key is
 # ignored silently, so a CLI rename would fail open; see review.sh).
 set -euo pipefail
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+here="$(cd "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}." && pwd -P)"
 # shellcheck source=lib.sh
 . "$here/lib.sh"
 load_env

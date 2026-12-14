@@ -13,8 +13,8 @@ if [ "$chk$sub" = "0$first" ]; then
 fi
 type="${sub%%[(:!]*}"; [ "$type" != test ] && [ "$type" != revert ] || exit 0
 if [ -z "${TEST_PATHS+x}" ]; then # caller env > local env > shipped default; no lib.sh here, so the key is read by hand
-  hd="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-  for f in "${AI_TOOLKIT_LOCAL_ENV:-$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.ai-toolkit/ai-toolkit.local.env}" "${AI_TOOLKIT_ENV:-$hd/../../settings/ai-toolkit.env}" "$hd/../../ai-toolkit.env"; do
+  hd="$(cd "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}." && pwd -P)"; main="$(git rev-parse --path-format=absolute --git-common-dir)"
+  for f in "${AI_TOOLKIT_LOCAL_ENV:-${main%/*}/.ai-toolkit/ai-toolkit.local.env}" "${AI_TOOLKIT_ENV:-$hd/../../settings/ai-toolkit.env}" "$hd/../../ai-toolkit.env"; do
     v="$(grep -m1 '^TEST_PATHS=' "$f" 2> /dev/null || true)"; [ -z "$v" ] || { v="${v#*=}"; TEST_PATHS="${v//\"/}"; break; }
   done
 fi

@@ -12,7 +12,7 @@
 # the commit and the next run pushes it. Refused before anything is written: not on the base branch, not a fast-forward, a human's edit to orca.yaml, a linked worktree.
 set -euo pipefail
 # shellcheck source=lib.sh
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+. "$(cd "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}." && pwd)/lib.sh"
 
 # owner_repo <git-url>: the owner/repo of an https, ssh or scp-style remote; fails on anything else (a local path is no repo to file to).
 owner_repo() {
@@ -71,8 +71,8 @@ trap 'rm -f "$NEW" "$TMP" "$PUT_TMP"' EXIT   # PUT_TMP: a put() cut short must n
 put() {
   local d="$TARGET/$2"
   case "$2" in .claude/*) if tracked "$2"; then grep -qxF "$2" "$OLD" 2> /dev/null || warn "$2 is tracked by the project: left alone"; return 0; fi ;; esac   # a .claude/ file the project tracks is its own; one a sync wrote is reported by drop()
-  mkdir -p "$(dirname "$d")"
-  if ! cmp -s "$1" "$d"; then
+  [ -d "${d%/*}" ] || mkdir -p "${d%/*}"
+  if [ ! -e "$d" ] || ! cmp -s "$1" "$d"; then
     if [ "${3:-}" = bak ] && [ -f "$d" ] && [ ! -e "$d.bak" ] && ! grep -qxF "$2" "$OLD" 2> /dev/null; then cp "$d" "$d.bak"; fi
     if [ -L "$d" ]; then cp "$1" "$d"
     else

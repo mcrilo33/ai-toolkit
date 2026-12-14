@@ -13,7 +13,7 @@
 # A name the project does not list is refused. What the account is made of (directory variable, login check, shared entries, variables dropped) is Claude's descriptor in ai-toolkit.env, applied by lib.sh's use_account (#580).
 # To use Orca's Chat UI, put --settings ai-toolkit in Orca's Claude arguments: the launcher swaps it for the project's guard file (Orca's own --settings would switch every hook off).
 set -euo pipefail
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+here="$(cd "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}." && pwd -P)"
 # shellcheck source=../scripts/lib.sh
 . "$here/../scripts/lib.sh"
 CYCLE_RULES="agent-orchestration operational-gotchas"   # the shared/rules only the cycle needs: a feature session does not load them
@@ -36,7 +36,7 @@ top="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 # The toolkit's guards: the hook registrations of the project this session starts in (a worker's worktree resolves to its main checkout through the common git dir),
 # passed with --settings, so the project's own settings cannot replace or switch them off. Orca's Claude command is one path for every project: an unsynced project
 # gets plain claude; a worker with no file is refused, never started without guards. A second --settings would silently drop the first (the last wins): refused too.
-tk="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir 2> /dev/null || echo "$top/.git")")/.ai-toolkit"
+tk="$(git rev-parse --path-format=absolute --git-common-dir 2> /dev/null || echo "$top/.git")"; tk="${tk%/*}/.ai-toolkit"
 synced=""; if [ -s "$top/.ai-toolkit/spoke-run-id" ] || [ -f "$tk/claude-settings.json" ]; then synced=1; load_env; fi   # a worker, or any other session in a synced project: the coordinator or hub, or a declared feature session
 if [ -f "$tk/claude-settings.json" ]; then
   jq -e '.disableAllHooks == false and ((.hooks.PreToolUse // []) | length) > 0' "$tk/claude-settings.json" > /dev/null 2>&1 \

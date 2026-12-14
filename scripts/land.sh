@@ -34,7 +34,7 @@
 #       6 landed but a cleanup step failed, a failed refresh of the installed copies included (main is already pushed; finish by hand,
 #         --cleanup-only retries the refresh too), 7 landed, awaiting the merge into MAIN_BRANCH (the PR url is the `PR:` line).
 set -euo pipefail
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+here="$(cd "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}." && pwd -P)"
 # shellcheck source=lib.sh
 . "$here/lib.sh"
 load_env
@@ -275,7 +275,7 @@ fi
 # --- cleanup: main is the source of truth from here on, so a failure is reported (exit 6), not fatal
 sha="$tip"; bad=0
 step() { "$@" > /dev/null || { warn "cleanup failed: $*"; bad=1; }; }
-main="$(dirname "$(abs --git-common-dir)")"
+main="$(abs --git-common-dir)"; main="${main%/*}"
 if [ "$main_kind" != pr ] && [ -f "$main/scripts/sync.sh" ] && [ -d "$main/shared" ] && [ -d "$main/hooks/claude" ]; then
   bash "$main/scripts/sync.sh" "$main" > /dev/null \
     || { warn "installed copies NOT refreshed: run scripts/sync.sh . in $main (this land is done; running workers keep their old copies until re-dispatched)"; bad=1; }

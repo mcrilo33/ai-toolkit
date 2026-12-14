@@ -14,7 +14,7 @@
 # POST_DISPATCH_CMD (a project's own command, empty by default) runs once after a first dispatch of an issue with a Tracker: footer, never for --retry-of or --address: <cmd> <issue> <key>, BASE_BRANCH in its environment, output to stderr; a failure only warns.
 # Records the issue given to the dispatch (lib.sh spool_dir). Prints one JSON line {issue,dispatch,worktree,terminal} (--dry-run: just the picked number). Exit: 0 dispatched, 1 error, 2 usage, 3 --next: nothing ready, 4 Claude's folder-trust dialog blocks the start (still up after one answer, or a layout the keys are not known for): the repo root is not trusted, no issue is at fault.
 set -euo pipefail
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+here="$(cd "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}." && pwd -P)"
 # shellcheck source=lib.sh
 . "$here/lib.sh"
 load_env
@@ -39,7 +39,7 @@ done
 [ -z "$retry_of" ] || [ -n "$task" ] || usage_exit "--retry-of needs --task"
 [ -z "$model_opt" ] || [ -n "$retry_of$address" ] || usage_exit "--model needs --retry-of or --address"
 : "${ORCA_TERMINAL_HANDLE:?run me from the coordinator Orca terminal}"
-main="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+main="$(git rev-parse --path-format=absolute --git-common-dir)"; main="${main%/*}"
 base="origin/$BASE_BRANCH"
 
 # Ready = not hold/blocked/awaiting-main (merged into BASE_BRANCH or in a PR, waiting for MAIN_BRANCH), blockers closed, not in flight, Scope disjoint from every in-flight Scope

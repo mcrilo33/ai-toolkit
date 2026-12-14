@@ -5,7 +5,7 @@
 # the main checkout of a project with FEATURE_SESSIONS=1, never a spoke or linked worktree. In an unsynced project it is the plain CLI.
 set -euo pipefail
 { set +x; } 2> /dev/null   # a Keychain key passes through here: never traced
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+here="$(cd "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}." && pwd -P)"
 # shellcheck source=../scripts/lib.sh
 . "$here/../scripts/lib.sh"
 
@@ -39,7 +39,7 @@ set -- ${kept[@]+"${kept[@]}"}
 
 top="$(git rev-parse --show-toplevel 2> /dev/null || pwd)"
 common="$(git rev-parse --path-format=absolute --git-common-dir 2> /dev/null || echo "$top/.git")"
-tk="$(dirname "$common")/.ai-toolkit"
+tk="${common%/*}/.ai-toolkit"
 if [ -e "$top/.ai-toolkit/spoke-run-id" ] || [ -f "$tk/claude-settings.json" ]; then   # a synced project (the guard file is what sync.sh leaves)
   [ ! -e "$top/.ai-toolkit/spoke-run-id" ] || die "no $agent session in a spoke worktree ($top has .ai-toolkit/spoke-run-id): it would run without the toolkit's guards"
   [ "$(git rev-parse --path-format=absolute --git-dir 2> /dev/null)" = "$common" ] || die "no $agent session in a linked worktree, or where git cannot tell ($top): it would run without the toolkit's guards"

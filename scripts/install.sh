@@ -2,7 +2,7 @@
 # One-time machine setup: checks the prerequisites and prints what Orca needs to launch the OTel
 # shim and the account launcher of any other agent. It installs no PATH shim and never writes Orca's settings (that needs the user's OK).
 set -euo pipefail
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+here="$(cd "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}.." && pwd -P)"
 # shellcheck source=lib.sh
 . "$here/scripts/lib.sh"
 load_env
