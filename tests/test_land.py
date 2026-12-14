@@ -265,15 +265,18 @@ def test_ci_dispatch_starts_one_run_per_tip_again_after_a_merge_of_the_base_and_
     assert len(set(gated)) == 2 and gated[-1] == main_sha(L)
 
 
-def test_a_dispatched_run_that_ends_red_refuses_with_the_digest_after_a_single_dispatch(L, D):
+@pytest.mark.parametrize("by_commit", [GREEN, "[]"], ids=["another-workflows-green", "from-the-check-runs-too"])
+def test_a_dispatched_run_that_ends_red_refuses_with_the_digest_after_a_single_dispatch(L, D, by_commit):
     for n in range(1, 6):
         L.stubs.reply("gh.run_list", json.dumps([{"status": "in_progress", "conclusion": ""}]), n=n)
     L.stubs.reply("gh.run_list", RED)
     L.stubs.reply("gh.run_view", run_log("test", "pytest", ["FAILED tests/test_a.py::test_x - assert 1 == 2"]))
     before = main_sha(L)
-    r = D.go(CI_TRIES=10, BY_COMMIT=GREEN)   # the by-commit listing misses the run and shows another workflow's green one
+    check_runs(L, [{"status": "completed", "conclusion": "failure", "details_url": "https://github.com/o/r/actions/runs/12/job/1"}])   # read when the by-commit listing is empty
+    r = D.go(CI_TRIES=10, BY_COMMIT=by_commit)   # either way the by-commit listing misses the dispatched run
     assert r.returncode == 4 and r.stderr.strip().splitlines()[-1].endswith(f"CI is red for {L.tip}"), r.stderr
     assert "CI_FAILURE: FAILED tests/test_a.py::test_x - assert 1 == 2" in digest_of(r)
+    assert [t[3] for t in L.trail() if t[:3] == ("gh", "run", "view")] == ["12", "13"]   # one digest per red run, however many sources name it
     assert D.dispatches() == [DISPATCH]
     no_side_effects(L, before)
 
