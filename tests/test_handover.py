@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 from conftest import STUB
-from test_coordinator import C, arg, key, msg  # noqa: F401  (C is the shared fixture)
+from test_coordinator import C, arg, key, msg, worktree  # noqa: F401  (two shared fixtures)
 
 SESSION = "term_session"
 
@@ -241,6 +241,7 @@ def test_a_takeover_during_answer_sh_exits_instead_of_asking_the_human(C):
     assert not C.calls("orca worktree set") and not C.calls("orca orchestration check ack")
 
 
+@pytest.mark.usefixtures("worktree")
 def test_a_replayed_worker_done_for_an_already_closed_issue_is_acked_without_landing_or_blocking(C):   # its worktree, still linked and on the base, is only cleaned up
     C.stubs.reply("gh.issue_view", json.dumps({"state": "CLOSED", "labels": []}))
     C.mail([msg("worker_done", "msg_d", outcome="succeeded")])

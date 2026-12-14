@@ -51,8 +51,9 @@ rc=0; [ -f "$d/curl.rcs" ] && rc="$(sed -n "${c}p" "$d/curl.rcs")"; exit "${rc:-
 @pytest.fixture
 def C(stubs, repo, run, tmp_path, monkeypatch, link_script):
     monkeypatch.setenv("STUB_NOENV", "1")   # no test here reads a stub's env: one process fewer per stub call
-    cmds, wt = tmp_path / "cmds", str(repo.wt("1-x"))
+    cmds, wt = tmp_path / "cmds", str(tmp_path / "1-x")
     cmds.mkdir()
+    (tmp_path / "1-x").mkdir()   # a plain directory: only the cleanup of a closed issue runs git in it, and those tests take the `worktree` fixture
     for n in ("dispatch.sh", "land.sh", "answer.sh"):   # sub-commands are stubs that also record their stdin
         link_script(cmds / n, STUB_TEE)
     link_script(tmp_path / "stubs/bin/claude", STUB_TEE)   # the post-land triage prompt goes on its stdin
@@ -149,6 +150,11 @@ def C(stubs, repo, run, tmp_path, monkeypatch, link_script):
     return type("C", (), {"go": staticmethod(go), "mail": staticmethod(mail), "inbox": staticmethod(inbox), "spool": staticmethod(spool), "spooled": lambda m: (tmp_path / "state/run_t/replies" / m).exists(), "workers": staticmethod(workers), "row": staticmethod(row), "unstarted": staticmethod(unstarted), "show": staticmethod(show), "wt": wt,
                               "calls": staticmethod(calls), "blocked": staticmethod(blocked), "stubs": stubs, "root": str(repo.root.resolve()), "kinds": staticmethod(lambda: [k for k, _ in trail()]),
                               "stdin": staticmethod(lambda n: (tmp_path / f"stubs/{n}.stdin").read_text())})
+
+
+@pytest.fixture
+def worktree(C, repo):   # C.wt as a real git worktree on branch 1-x (`git worktree add` takes the empty directory)
+    return repo.wt("1-x")
 
 
 def test_a_given_run_is_rebound_without_one_a_run_is_created_and_every_wait_names_it_and_the_wake_types(C):
@@ -605,6 +611,7 @@ def test_a_worker_done_from_a_dispatch_that_another_live_one_replaced_is_never_l
         assert C.blocked() and "ctx_1" in c and "ctx_2" in c and "ignored" not in r.stderr
 
 
+@pytest.mark.usefixtures("worktree")
 @pytest.mark.parametrize("cleanup_rc, mode", [(0, "orca"), (6, "orca"), (6, "switched"), (6, "nobranch")])   # the branch is Orca's, never the worker's HEAD; none from Orca = block, not a guess
 def test_landed_but_cleanup_incomplete_finishes_once_and_parks_a_still_open_issue(C, cleanup_rc, mode):
     C.stubs.reply(key("land.sh", "--review", "1"), f"{W}x\nland.sh: landed abc but cleanup is incomplete\n", rc=6)
@@ -1920,6 +1927,7 @@ def cleanup_call(C):
     return [["--cleanup-only", "--branch", "1-x", "--tip", git(C.wt, "rev-parse", "HEAD"), "1"]]
 
 
+@pytest.mark.usefixtures("worktree")
 @pytest.mark.parametrize("gate", [False, True], ids=["idle", "parked-on-a-gate"])
 def test_the_worktree_of_an_issue_closed_outside_a_land_is_cleaned_at_the_next_sweep_when_its_tip_is_on_the_base(C, gate):   # else it keeps its worktree, branch and slot for ever
     closed_issue(C); C.show()
@@ -1929,6 +1937,7 @@ def test_the_worktree_of_an_issue_closed_outside_a_land_is_cleaned_at_the_next_s
     assert C.stubs.calls("land.sh") == cleanup_call(C) and not C.calls("gh issue edit")
 
 
+@pytest.mark.usefixtures("worktree")
 @pytest.mark.parametrize("work, env", [("commit", {}), ("dirty", {}), ("untracked", {}), ("none", INT)], ids=["commit", "dirty", "untracked", "integration-mode"])
 def test_a_closed_issue_with_unlanded_work_or_in_a_main_branch_mode_is_released_and_flagged_never_removed(C, work, env):   # integration: land.sh --cleanup-only would label the closed issue awaiting main
     closed_issue(C); C.show()
@@ -1945,6 +1954,7 @@ def test_a_closed_issue_with_unlanded_work_or_in_a_main_branch_mode_is_released_
     assert [arg(a, "--comment") for a in C.calls("orca worktree set")] == ["#1 closed with unlanded work: remove by hand"]
 
 
+@pytest.mark.usefixtures("worktree")
 def test_a_closed_issue_already_flagged_is_left_alone_at_the_next_sweep(C):
     closed_issue(C); C.workers(C.row(st="completed", lv="exited"))
     Path(C.wt, "f").write_text("x"); git(C.wt, "add", "f"); git(C.wt, "commit", "-qm", "wip")
@@ -1960,6 +1970,7 @@ def test_the_sweep_leaves_an_open_issue_and_one_awaiting_main_alone(C, state, la
     assert not C.stubs.calls("land.sh") and not C.calls("gh issue edit") and not C.calls("orca worktree set") and not C.calls("orca orchestration worker-release")
 
 
+@pytest.mark.usefixtures("worktree")
 @pytest.mark.parametrize("linked", [True, False], ids=["worktree-linked", "worktree-gone"])
 def test_a_replayed_worker_done_of_a_closed_issue_cleans_a_worktree_still_linked_and_does_nothing_otherwise(C, linked):
     C.stubs.reply("gh.issue_view", json.dumps({"state": "CLOSED", "labels": []}))
