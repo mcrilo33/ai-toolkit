@@ -42,7 +42,7 @@ inventory=""; names=""
 for d in "${inventory_ds[@]}"; do   # every rule file of the coordinator-side place(s), never the worktree: the only tags a finding may carry
   for f in "$d"/*.md; do
     [ -f "$f" ] || continue
-    r="$(basename "$f" .md)"; text="$(desc "$f")"
+    r="${f##*/}"; r="${r%.md}"; text="$(desc "$f")"
     [ -n "$text" ] || die "coordinator-side rule has no description: $f"
     inventory="$inventory${r} — ${text}"$'\n'; names="$names$r"$'\n'
   done
@@ -56,7 +56,7 @@ paths_of() { awk 'NR == 1 && $0 != "---" { exit } NR > 1 && $0 == "---" { exit }
 changed="$(git -C "$wt" -c core.quotePath=false diff --name-only "origin/$BASE_BRANCH...${sha:-$branch}")" || die "cannot list the files changed against origin/$BASE_BRANCH in the worktree of issue $n"   # only the names come from the worktree
 given=" guidelines security scientific-integrity "   # always in full; then the rules whose paths: match a changed file, in the coordinator's copies
 for f in "$rules_d"/*.md; do
-  r="$(basename "$f" .md)"
+  r="${f##*/}"; r="${r%.md}"
   case "$r" in operational-gotchas | agent-orchestration) continue ;; esac   # process rules, inventory only: operational-gotchas has paths: '**', which would match every diff
   while IFS= read -r g; do
     g="${g//\{/@(}"; g="${g//\}/)}"; g="${g//,/|}"

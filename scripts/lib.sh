@@ -50,7 +50,7 @@ orca_mutate() {
       *) break ;;
     esac
   done
-  cat "$err" >&2; rm -f "$err"
+  [ ! -s "$err" ] || cat "$err" >&2; rm -f "$err"
   printf '%s\n' "$out"
   return "$rc"
 }
