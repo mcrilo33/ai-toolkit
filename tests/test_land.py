@@ -21,6 +21,17 @@ POST_LAND = """#!/bin/bash
 printf 'post-land' >> "$STUB_DIR/calls.log"; for a in "$@"; do printf '\\037%s' "$a" >> "$STUB_DIR/calls.log"; done
 printf '\\037BASE_BRANCH=%s\\n' "$BASE_BRANCH" >> "$STUB_DIR/calls.log"; exit "${PL_RC:-0}"
 """
+DISPATCH_GH = """#!/bin/sh
+# a CI that runs only on workflow_dispatch: the listing by workflow is empty for a sha until its branch is dispatched; the unfiltered listing stands for any workflow's runs
+case "$1 $2 $*" in
+  "workflow run "*)
+    [ -n "$RUN_LOST" ] || git -C "$ORIGIN" rev-parse "$5" >> "$STUB_DIR/dispatched"
+    [ -z "$DURING" ] || [ -f "$STUB_DIR/during" ] || { touch "$STUB_DIR/during"; sh -c "$DURING" || exit 1; } ;;
+  "run list "*--workflow*) grep -qxs -- "$4" "$STUB_DIR/dispatched" || { gh "$@" > /dev/null; echo "[]"; exit 0; } ;;
+esac
+exec gh "$@"
+"""
+DISPATCH = ["workflow", "run", "ci.yml", "--ref", BRANCH]
 
 
 def commit(cwd, name, text="x", push=None, msg=None):
@@ -73,7 +84,7 @@ def L(stubs, repo, run, tmp_path, link_script, origin_template):
     stubs.reply("gh.run_list", GREEN)
 
     def go(*args, cwd=None, **env):
-        return run(["bash", LAND, *args], cwd=cwd or repo.root, AI_TOOLKIT_POLL=0, CI_TRIES=3, **env)
+        return run(["bash", LAND, *args], cwd=cwd or repo.root, **{"AI_TOOLKIT_POLL": 0, "CI_TRIES": 3, **env})
 
     def trail():   # every orca/gh call and every ref update on origin, in order
         rows = [ln.split("\x1f") for ln in log.read_text().splitlines()]
@@ -227,6 +238,60 @@ def test_a_failing_check_run_without_an_actions_run_id_still_refuses_with_no_dig
     assert r.returncode == 4 and "CI is red" in r.stderr
     no_side_effects(L, before)
     assert not [t for t in L.trail() if t[:3] == ("gh", "run", "view")] and not r.stdout
+
+
+@pytest.fixture
+def D(L, link_script):   # a land with CI_DISPATCH=ci.yml against DISPATCH_GH
+    fake = link_script(L.tmp / "dispatch-gh", DISPATCH_GH)
+
+    def go(**env):
+        return L.go("9", CI_DISPATCH="ci.yml", AI_TOOLKIT_GH=fake, ORIGIN=L.origin, **env)
+
+    def dispatches():
+        return [c for c in L.stubs.calls("gh") if c[:2] == ["workflow", "run"]]
+
+    return type("D", (), {"go": staticmethod(go), "dispatches": staticmethod(dispatches)})
+
+
+def test_ci_dispatch_starts_one_run_per_tip_again_after_a_merge_of_the_base_and_lands(L, D):
+    L.other_push("seed.txt")   # creates the clone; main moves again during the first gate
+    r = D.go(DURING=f"cd {L.tmp}/other && echo z > z.txt && git add z.txt && git commit -qm z && git push -q origin main")
+    assert r.returncode == 0, r.stderr
+    assert D.dispatches() == [DISPATCH, DISPATCH]
+    gated = (L.tmp / "stubs/dispatched").read_text().split()
+    assert len(set(gated)) == 2 and gated[-1] == main_sha(L)
+
+
+def test_a_dispatched_run_that_ends_red_refuses_with_the_digest_after_a_single_dispatch(L, D):
+    for n in range(1, 6):
+        L.stubs.reply("gh.run_list", json.dumps([{"status": "in_progress", "conclusion": ""}]), n=n)
+    L.stubs.reply("gh.run_list", RED)
+    L.stubs.reply("gh.run_view", run_log("test", "pytest", ["FAILED tests/test_a.py::test_x - assert 1 == 2"]))
+    before = main_sha(L)
+    r = D.go(CI_TRIES=10)
+    assert r.returncode == 4 and r.stderr.strip().splitlines()[-1].endswith(f"CI is red for {L.tip}"), r.stderr
+    assert "CI_FAILURE: FAILED tests/test_a.py::test_x - assert 1 == 2" in digest_of(r)
+    assert D.dispatches() == [DISPATCH]
+    no_side_effects(L, before)
+
+
+@pytest.mark.parametrize("listed,rc,dispatched", [(True, 0, []), (False, 4, [DISPATCH])], ids=["its-own-run", "only-another-workflows-run"])
+def test_only_a_run_of_the_dispatched_workflow_counts_as_the_tips_run(L, D, listed, rc, dispatched):
+    (L.tmp / "stubs/dispatched").write_text(f"{L.tip}\n" if listed else "")   # listed: a push or pull_request run of ci.yml already exists
+    r = D.go(RUN_LOST="1")   # a dispatched run never shows: without its own run, another workflow's green one is all that is listed
+    assert r.returncode == rc and D.dispatches() == dispatched, r.stderr
+    assert (main_sha(L) == L.tip) is listed
+
+
+def test_a_failing_dispatch_exits_4_naming_the_workflow_and_the_missing_trigger(L):
+    L.stubs.reply("gh.run_list", "[]")
+    L.stubs.reply("gh.workflow_run", "could not create workflow dispatch event:\nHTTP 422", rc=1)
+    before = main_sha(L)
+    r = L.go("9", CI_DISPATCH="ci.yml")
+    last = r.stderr.strip().splitlines()[-1]   # the coordinator reads the last line
+    assert r.returncode == 4 and all(w in last for w in ("ci.yml", "workflow_dispatch", "default branch", "HTTP 422")), r.stderr
+    assert [c for c in L.stubs.calls("gh") if c[:2] == ["workflow", "run"]] == [DISPATCH]
+    no_side_effects(L, before)
 
 
 def test_main_moved_merges_main_on_the_spoke_and_checks_the_merged_tip(L):
