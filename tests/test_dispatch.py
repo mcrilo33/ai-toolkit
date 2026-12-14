@@ -3,7 +3,7 @@ import shutil
 import time
 
 import pytest
-from conftest import V2
+from conftest import V2, copy_repo, git
 
 DISPATCH = str(V2 / "scripts/dispatch.sh")
 ISSUE = {"number": 7, "title": "Add Hello, World!", "body": "Do it.\n\nScope: hello.py tests/\nGate: plan\n"}
@@ -23,9 +23,17 @@ def strip(argv):
     return out
 
 
+@pytest.fixture(scope="session")
+def origin_template(origin_template, tmp_path_factory):   # per xdist worker: the shared origin and clone plus the worktree NAME; each test gets a copy
+    base = tmp_path_factory.mktemp("dispatch_template")
+    copy_repo(origin_template, base, "origin.git", "root")
+    git(base / "root", "worktree", "add", "-q", "-b", NAME, str(base / NAME))
+    return base
+
+
 @pytest.fixture
 def d(stubs, repo, run, tmp_path):
-    wt = repo.wt(NAME)
+    wt = tmp_path / NAME
     (wt / ".ai-toolkit").mkdir()
     (wt / ".ai-toolkit/setup-done").write_text("")
     root = str(repo.root.resolve())

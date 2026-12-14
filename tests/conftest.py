@@ -1,5 +1,4 @@
 import os
-import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -141,13 +140,18 @@ def origin_template(tmp_path_factory):  # per xdist worker: a bare origin with `
     return base
 
 
+def copy_repo(src, dst, *names):   # src/<name> for each name, "root" (the main checkout) among them, with the absolute paths git keeps in its pointer files moved to dst: a copy costs no git process
+    for n in names:
+        shutil.copytree(src / n, dst / n)
+    for f in (dst / "root/.git/config", *dst.glob("root/.git/worktrees/*/gitdir"), *(dst / n / ".git" for n in names)):
+        if f.is_file():
+            f.write_text(f.read_text().replace(str(src), str(dst)))
+
+
 @pytest.fixture
-def repo(tmp_path, origin_template):
-    origin, root = tmp_path / "origin.git", tmp_path / "root"
-    shutil.copytree(origin_template / "origin.git", origin)
-    shutil.copytree(origin_template / "root", root)   # a copy, not a clone: one git process fewer per test
-    config = root / ".git" / "config"
-    config.write_text(re.sub(r"(?m)^(\s*url = ).*$", lambda m: m[1] + str(origin), config.read_text()))
+def repo(tmp_path, origin_template):   # a worktree a module's own template registers is copied too
+    root = tmp_path / "root"
+    copy_repo(origin_template, tmp_path, "origin.git", "root", *(p.name for p in origin_template.glob("root/.git/worktrees/*")))
     (root / ".claude" / "hooks").mkdir(parents=True)
     (root / ".claude" / "hooks" / "guard.sh").write_text("#!/bin/sh\n")
 

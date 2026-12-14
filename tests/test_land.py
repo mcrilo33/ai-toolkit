@@ -68,6 +68,7 @@ def origin_template(origin_template, tmp_path_factory):   # per xdist worker: th
     for a in (["add", "feature.txt"], ["commit", "-qm", "add feature.txt"], ["push", "-q", "origin", BRANCH], ["checkout", "-q", "main"]):
         sh(*a)
     (base / "tip").write_text(sh("rev-parse", BRANCH))
+    sh("worktree", "add", "-q", str(base / BRANCH), BRANCH)
     return base
 
 
@@ -77,7 +78,6 @@ def L(stubs, repo, run, tmp_path, link_script, origin_template):
     (origin / "hooks").mkdir()   # the template has no sample hooks
     link_script(origin / "hooks/post-receive", HOOK)
     wt = tmp_path / BRANCH
-    git(repo.root, "worktree", "add", "-q", str(wt), BRANCH)
     tip = (origin_template / "tip").read_text()
     log = tmp_path / "stubs/calls.log"
     log.write_text("")   # drop the setup pushes: only land's own calls count

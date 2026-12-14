@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import V2, git
+from conftest import V2, copy_repo, git
 
 HOOKS = V2 / "hooks"
 CLAUDE = HOOKS / "claude"
@@ -90,14 +90,10 @@ def shared(tmp_path_factory):  # one repo per worker: the table tests only read 
 
 
 @pytest.fixture
-def places(tmp_path, shared):  # a private copy of the repo for the tests that move refs or commit, with the absolute paths git keeps in its pointer files moved to it
+def places(tmp_path, shared):  # a private copy of the repo for the tests that move refs or commit
     base = tmp_path / "repo"
-    shutil.copytree(shared["base"], base, symlinks=True)
-    (base / "link").unlink()   # it points into the shared repo: the writes below must not reach that one
+    copy_repo(shared["base"], base, "origin.git", "root", "1-x", "2-y", "home", "scratch")
     (base / "link").symlink_to(base / "1-x")
-    for f in (base / "root/.git/config", *base.glob("root/.git/worktrees/*/gitdir"), *base.glob("*/.git")):
-        if f.is_file():
-            f.write_text(f.read_text().replace(str(shared["base"]), str(base)))
     return {k: base / v.relative_to(shared["base"]) if isinstance(v, Path) else {n: e.replace(str(shared["base"]), str(base)) for n, e in v.items()} for k, v in shared.items()}
 
 
