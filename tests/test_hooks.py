@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -54,6 +55,7 @@ def judge(monkeypatch, tmp_path, link_script, shared):
     (tmp_path / "jshim").mkdir()
     link_script(tmp_path / "jshim/claude", JUDGE_SHIM)
     monkeypatch.setenv("PATH", f"{tmp_path / 'jshim'}:{os.environ['PATH']}")
+    monkeypatch.setenv("UNJUDGED", str(shared["unjudged"]))
     seq = iter(range(99))
 
     def run(scenario, tool, ti, reply="VERDICT: UNSURE", env=None, sub=""):
@@ -68,7 +70,7 @@ def judge(monkeypatch, tmp_path, link_script, shared):
         env = {**shared["env"], **launched, "HOME": str(home), "JUDGE_ARGS": str(tmp_path / f"jargs{k}"), "JUDGE_REPLY": reply,
                **{a: str(v).replace("{file}", str(tmp_path / "f")) for a, v in env.items()}}
         raw = json.dumps({"tool_name": tool, "cwd": str(places[where]), "session_id": "sess-123", "tool_input": ti})
-        r = call("danger-guard.sh", places[where], tool, raw=raw, env=env)
+        r = call("danger-guard.sh", places[where], tool, raw=raw, env=env, hooks=CLAUDE)
         read = lambda ext: (tmp_path / f"jargs{k}{ext}").read_bytes().decode() if (tmp_path / f"jargs{k}{ext}").exists() else ""  # noqa: E731
         out = "deny" if (r.returncode, r.stdout) == (2, "") else "allow" if (r.returncode, r.stdout, r.stderr) == (0, "", "") else (
             json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] if r.returncode == 0 else r.stderr)
@@ -79,18 +81,29 @@ def judge(monkeypatch, tmp_path, link_script, shared):
 
 @pytest.fixture(scope="module")
 def shared(tmp_path_factory):  # one repo per worker: the table tests only read it
-    return build(tmp_path_factory.mktemp("hooks"))
+    base = tmp_path_factory.mktemp("hooks")
+    d = base / "unjudged"   # the real guard beside a judge that clears nothing: the tables pin the regex stage, and the real judge.sh costs ~35 processes a case to end there too. The judge tests run the guard from hooks/claude, beside the real one
+    d.mkdir()
+    (d / "danger-guard.sh").symlink_to(CLAUDE / "danger-guard.sh")
+    (d / "judge.sh").write_text("exit 0\n")
+    return {**build(base), "base": base, "unjudged": d}
 
 
 @pytest.fixture
-def places(tmp_path):  # a private repo for the tests that move refs or commit
-    return build(tmp_path)
+def places(tmp_path, shared):  # a private copy of the repo for the tests that move refs or commit, with the absolute paths git keeps in its pointer files moved to it
+    base = tmp_path / "repo"
+    shutil.copytree(shared["base"], base, symlinks=True)
+    for f in (base / "root/.git/config", *base.glob("root/.git/worktrees/*/gitdir"), *base.glob("*/.git")):
+        if f.is_file():
+            f.write_text(f.read_text().replace(str(shared["base"]), str(base)))
+    return {k: base / v.relative_to(shared["base"]) if isinstance(v, Path) else {n: e.replace(str(shared["base"]), str(base)) for n, e in v.items()} for k, v in shared.items()}
 
 
-def call(script, cwd, tool="Bash", raw=None, env=None, **tool_input):
+def call(script, cwd, tool="Bash", raw=None, env=None, hooks=None, **tool_input):
     body = raw if raw is not None else json.dumps({"tool_name": tool, "cwd": str(cwd), "tool_input": tool_input})
     e = {**os.environ, "CLAUDE_PROJECT_DIR": str(cwd), **(env or {})}
-    return subprocess.run(["/bin/bash", str(CLAUDE / script)], input=body, cwd=cwd, env=e, capture_output=True, text=True)
+    hooks = hooks or (Path(os.environ["UNJUDGED"]) if script == "danger-guard.sh" else CLAUDE)
+    return subprocess.run(["/bin/bash", str(hooks / script)], input=body, cwd=cwd, env=e, capture_output=True, text=True)
 
 
 def check(script, places, where, want, tool="Bash", env=None, **ti):
