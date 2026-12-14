@@ -36,6 +36,10 @@ esac
 exec gh "$@"
 """
 DISPATCH = ["workflow", "run", "ci.yml", "--ref", BRANCH]
+NO_WORKFLOW_GH = """#!/bin/sh
+case "$*" in "run list "*--workflow*) echo "HTTP 404: workflow ci.yml not found on the default branch" >&2; exit 1 ;; esac
+exec gh "$@"
+"""
 
 
 def commit(cwd, name, text="x", push=None, msg=None):
@@ -289,6 +293,16 @@ def test_only_a_run_of_the_dispatched_workflow_counts_as_the_tips_run(L, D, list
     r = D.go(RUN_LOST="1", BY_COMMIT=by_commit)   # a dispatched run never shows: without its own run, another workflow's green one is all there is
     assert r.returncode == rc and D.dispatches() == dispatched, r.stderr
     assert (main_sha(L) == L.tip) is listed
+
+
+def test_a_workflow_github_does_not_know_exits_4_at_once_with_the_cause(L, link_script):
+    fake = link_script(L.tmp / "no-workflow-gh", NO_WORKFLOW_GH)
+    before = main_sha(L)
+    r = L.go("9", CI_DISPATCH="ci.yml", AI_TOOLKIT_GH=fake)
+    last = r.stderr.strip().splitlines()[-1]
+    assert r.returncode == 4 and all(w in last for w in ("cannot start CI", "ci.yml", "workflow_dispatch", "HTTP 404")), r.stderr
+    assert not L.stubs.calls("gh")   # no dispatch, and no other look
+    no_side_effects(L, before)
 
 
 PENDING = json.dumps([{"status": "in_progress", "conclusion": ""}])
