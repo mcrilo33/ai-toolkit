@@ -22,12 +22,15 @@ printf 'post-land' >> "$STUB_DIR/calls.log"; for a in "$@"; do printf '\\037%s' 
 printf '\\037BASE_BRANCH=%s\\n' "$BASE_BRANCH" >> "$STUB_DIR/calls.log"; exit "${PL_RC:-0}"
 """
 DISPATCH_GH = """#!/bin/sh
-# a CI that runs only on workflow_dispatch: the listing by workflow is empty for a sha until its branch is dispatched; the unfiltered listing stands for any workflow's runs
+# a CI that runs only on workflow_dispatch: the workflow's unfiltered listing holds the gh.run_list reply once per dispatched sha; BY_COMMIT replaces what any sha-filtered listing answers
 case "$1 $2 $*" in
   "workflow run "*)
     [ -n "$RUN_LOST" ] || git -C "$ORIGIN" rev-parse "$5" >> "$STUB_DIR/dispatched"
     [ -z "$DURING" ] || [ -f "$STUB_DIR/during" ] || { touch "$STUB_DIR/during"; sh -c "$DURING" || exit 1; } ;;
-  "run list "*--workflow*) grep -qxs -- "$4" "$STUB_DIR/dispatched" || { gh "$@" > /dev/null; echo "[]"; exit 0; } ;;
+  "run list "*--commit*) [ -z "$BY_COMMIT" ] || { printf '%s' "$BY_COMMIT"; exit 0; } ;;
+  "run list "*--workflow*)
+    gh "$@" | jq -c --arg s "$(cat "$STUB_DIR/dispatched" 2> /dev/null)" '. as $r | [(($s / "\\n")[] | select(. != "")) as $h | $r[] | . + {headSha: $h}]'
+    exit ;;
 esac
 exec gh "$@"
 """
@@ -268,17 +271,18 @@ def test_a_dispatched_run_that_ends_red_refuses_with_the_digest_after_a_single_d
     L.stubs.reply("gh.run_list", RED)
     L.stubs.reply("gh.run_view", run_log("test", "pytest", ["FAILED tests/test_a.py::test_x - assert 1 == 2"]))
     before = main_sha(L)
-    r = D.go(CI_TRIES=10)
+    r = D.go(CI_TRIES=10, BY_COMMIT=GREEN)   # the by-commit listing misses the run and shows another workflow's green one
     assert r.returncode == 4 and r.stderr.strip().splitlines()[-1].endswith(f"CI is red for {L.tip}"), r.stderr
     assert "CI_FAILURE: FAILED tests/test_a.py::test_x - assert 1 == 2" in digest_of(r)
     assert D.dispatches() == [DISPATCH]
     no_side_effects(L, before)
 
 
-@pytest.mark.parametrize("listed,rc,dispatched", [(True, 0, []), (False, 4, [DISPATCH])], ids=["its-own-run", "only-another-workflows-run"])
-def test_only_a_run_of_the_dispatched_workflow_counts_as_the_tips_run(L, D, listed, rc, dispatched):
+@pytest.mark.parametrize("listed,by_commit,rc,dispatched", [(True, "", 0, []), (True, "[]", 0, []), (False, "", 4, [DISPATCH])],
+                         ids=["its-own-run", "its-own-run-the-by-commit-listing-misses", "only-another-workflows-run"])
+def test_only_a_run_of_the_dispatched_workflow_counts_as_the_tips_run(L, D, listed, by_commit, rc, dispatched):
     (L.tmp / "stubs/dispatched").write_text(f"{L.tip}\n" if listed else "")   # listed: a push or pull_request run of ci.yml already exists
-    r = D.go(RUN_LOST="1")   # a dispatched run never shows: without its own run, another workflow's green one is all that is listed
+    r = D.go(RUN_LOST="1", BY_COMMIT=by_commit)   # a dispatched run never shows: without its own run, another workflow's green one is all there is
     assert r.returncode == rc and D.dispatches() == dispatched, r.stderr
     assert (main_sha(L) == L.tip) is listed
 
@@ -290,7 +294,9 @@ def test_a_failing_dispatch_exits_4_naming_the_workflow_and_the_missing_trigger(
     r = L.go("9", CI_DISPATCH="ci.yml")
     last = r.stderr.strip().splitlines()[-1]   # the coordinator reads the last line
     assert r.returncode == 4 and all(w in last for w in ("ci.yml", "workflow_dispatch", "default branch", "HTTP 422")), r.stderr
-    assert [c for c in L.stubs.calls("gh") if c[:2] == ["workflow", "run"]] == [DISPATCH]
+    calls = L.stubs.calls("gh")
+    assert [c[:2] for c in calls] == [["run", "list"], ["run", "list"], ["workflow", "run"]]   # the second empty listing dispatches, not the first: a PR's run may not be listed yet
+    assert calls[-1] == DISPATCH
     no_side_effects(L, before)
 
 
