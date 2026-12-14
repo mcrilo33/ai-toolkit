@@ -17,6 +17,9 @@ def test_env_precedence_is_caller_then_local_then_defaults(run, tmp_path):
     shipped = lib(run, 'unset DISPATCH_LABEL; load_env; echo "$DISPATCH_LABEL"', AI_TOOLKIT_LOCAL_ENV=tmp_path / "none.env")
     assert shipped.stdout.strip() == "ai-toolkit"   # the dispatch label is on by default
     assert len(lib(run, 'load_env; echo "$SPOKE_MODEL $BASE_BRANCH $OTEL_ENDPOINT"').stdout.split()) == 3
+    for named in ("lib.sh", "./lib.sh", f"{V2}/scripts/lib.sh"):   # sourced by its bare name too: the shipped defaults are found from the file's own directory, not from the spelling
+        r = run(["bash", "-euo", "pipefail", "-c", f". {named}; load_env; echo \"$AI_TOOLKIT_LIB_DIR $SPOKE_MODEL\""], cwd=V2 / "scripts")
+        assert r.stdout.split()[0] == str(V2 / "scripts") and len(r.stdout.split()) == 2, r.stderr
 
 
 def test_orca_mutate_replays_an_unsettled_call_with_the_same_request_id(run, stubs):
