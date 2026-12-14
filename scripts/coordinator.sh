@@ -781,7 +781,7 @@ autosync() {   # at a wake, where no land, dispatch or answer is under way: sync
   log "toolkit $tv0 -> $now: re-exec"; rm -f "$errf"   # the EXIT trap does not run on exec; holder.$$ stays valid, the pid is the same
   exec bash "$here/coordinator.sh" ${orig[@]+"${orig[@]}"} --run "$run"   # --run last wins: a loop started without one keeps the Run it created
 }
-tick=0; empties=0; seen=""; sent=" "; bseen=" "; bids=""; bdirty=1; held=""; if ids="$(open_q)"; then [ -z "$ids" ] || ids="$(jq -r .id <<< "$ids")"; held=" ${ids//$'\n'/ } "; if [ -n "$ids" ]; then echo "$ids"; fi > "$sd/held"; fi; start=0; budget=0
+tick=0; empties=0; seen=""; sent=" "; bseen=" "; bids=""; bdirty=1; held=""; if ids="$(open_q)" && { [ -z "$ids" ] || ids="$(jq -r .id <<< "$ids")"; }; then held=" ${ids//$'\n'/ } "; if [ -n "$ids" ]; then echo "$ids"; fi > "$sd/held"; fi; start=0; budget=0
 [ -z "$until" ] || { start="$(now_min)"; budget=$(((($(mins "$until") - start) + 1440) % 1440)); }
 while :; do
   tick=$((tick + 1)); yield
