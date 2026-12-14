@@ -162,12 +162,11 @@ if [ "$co" = 1 ]; then
 else [ "$(git rev-parse -q --verify "refs/remotes/origin/$branch" || true)" = "$tip" ] || bail 2 "refused: $branch is not pushed (origin/$branch != spoke HEAD)"; fi
 
 # --- review (WP2 hook point), then the merge-and-gate loop
-ci_state=""; ci_red=""; ci_listed=0; ci_empty=0   # the last two: CI_DISPATCH's, reset by gate for each tip
-ci_started() {   # CI_DISPATCH (a CI that runs on workflow_dispatch): 0 once a run of THAT workflow exists for $1 (another one's green run is no verdict); the second empty listing starts one on the branch,
-  local runs err   # not the first: the pull_request run of a PR just opened or pushed to may not be listed yet, and would be doubled
-  [ "$ci_listed" = 0 ] || return 0
-  runs="$(gh run list --commit "$1" --workflow "$CI_DISPATCH" --json databaseId 2> /dev/null)" || runs="[]"
-  if [ "$(jq 'length' <<< "$runs" 2> /dev/null || echo 0)" != 0 ]; then ci_listed=1; return 0; fi
+ci_state=""; ci_red=""; ci_own="[]"; ci_empty=0   # the last two: CI_DISPATCH's (ci_empty is reset by gate for each tip)
+ci_find_own() {   # CI_DISPATCH (a CI that runs on workflow_dispatch): ci_own = the runs of THAT workflow for $1 (another one's green run is no verdict), matched here on headSha among its latest, since a listing
+  local err   # filtered by sha can omit a run (#587). The second empty look starts one on the branch, not the first: the pull_request run of a PR just opened or pushed to may not be listed yet, and would be doubled
+  ci_own="$(gh run list --workflow "$CI_DISPATCH" --limit 50 --json databaseId,status,conclusion,headSha 2> /dev/null | jq --arg s "$1" 'map(select(.headSha == $s))' 2> /dev/null)" || ci_own="[]"
+  [ "$(jq 'length' <<< "$ci_own" 2> /dev/null || echo 0)" = 0 ] || return 0
   ci_empty=$((ci_empty + 1)); [ "$ci_empty" = 2 ] || return 1
   err="$(gh workflow run "$CI_DISPATCH" --ref "$branch" 2>&1)" \
     || bail 4 "cannot start CI: 'gh workflow run $CI_DISPATCH --ref $branch' failed (the workflow needs an on.workflow_dispatch trigger, and its file must also be on the default branch): ${err//$'\n'/ }"
@@ -175,12 +174,13 @@ ci_started() {   # CI_DISPATCH (a CI that runs on workflow_dispatch): 0 once a r
 }
 ci_poll() {   # 0 once the runs for $1 have settled (ci_state = green|red), 1 while none exist yet or any is still running; ci_red = the ids of the completed runs that are not green
   local o runs
-  [ -z "${CI_DISPATCH:-}" ] || ci_started "$1" || return 1
+  [ -z "${CI_DISPATCH:-}" ] || ci_find_own "$1" || return 1
   runs="$(gh run list --commit "$1" --json databaseId,status,conclusion,url)" || runs="[]"
   [ "$(jq 'length' <<< "$runs" 2> /dev/null)" != 0 ] || runs="$(gh api "repos/{owner}/{repo}/commits/$1/check-runs?per_page=100" 2> /dev/null | jq -e '   # the filtered listing can omit a finished run for hours; the per-commit endpoint does not
     [.check_runs[] | {status, conclusion, databaseId: ((.details_url // "" | capture("/actions/runs/(?<i>[0-9]+)")? | .i) // null)}]' 2> /dev/null)" || runs="[]"
-  o="$(jq -r '
+  o="$(jq -r --argjson own "$ci_own" '
     def ok: .conclusion == "success" or .conclusion == "skipped" or .conclusion == "neutral";
+    . + $own |
     (if length == 0 or any(.[]; .status != "completed") then "pending" elif all(.[]; ok) then "green" else "red" end),
     ([.[] | select(.status == "completed" and (ok | not)) | .databaseId | select(. != null)] | unique[])' <<< "$runs")" || o=pending
   ci_state="${o%%$'\n'*}"; ci_red="${o#"$ci_state"}"
@@ -209,7 +209,7 @@ gate() {   # $1 = the exact sha under test
     o="$( (cd "$wt" && bash -c "$CHECK_CMD" 2>&1) | tee /dev/stderr)" || rc=$?   # live on stderr, and kept for the digest
     [ "$rc" = 0 ] || { printf '%s\n' "$o" | ci_digest | ci_cap || true; bail 4 "local gate ($CHECK_CMD) failed on $1"; }
   else
-    ci_listed=0; ci_empty=0
+    ci_empty=0
     wait_until "${CI_TRIES:-120}" "${AI_TOOLKIT_POLL:-15}" ci_poll "$1" || bail 4 "CI for $1 timed out"
     [ "$ci_state" = green ] || { ci_failure; bail 4 "CI is red for $1"; }
   fi
