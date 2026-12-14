@@ -165,8 +165,8 @@ else [ "$(git rev-parse -q --verify "refs/remotes/origin/$branch" || true)" = "$
 ci_state=""; ci_red=""; ci_own="[]"; ci_empty=0   # the last two: CI_DISPATCH's (ci_empty is reset by gate for each tip)
 ci_find_own() {   # CI_DISPATCH (a CI that runs on workflow_dispatch): ci_own = the runs of THAT workflow for $1 (another one's green run is no verdict), matched here on headSha among its latest, since a listing
   local err   # filtered by sha can omit a run (#587). The second empty look starts one on the branch, not the first: the pull_request run of a PR just opened or pushed to may not be listed yet, and would be doubled
-  ci_own="$(gh run list --workflow "$CI_DISPATCH" --limit 50 --json databaseId,status,conclusion,headSha 2> /dev/null | jq --arg s "$1" 'map(select(.headSha == $s))' 2> /dev/null)" || ci_own="[]"
-  [ "$(jq 'length' <<< "$ci_own" 2> /dev/null || echo 0)" = 0 ] || return 0
+  ci_own="$(gh run list --workflow "$CI_DISPATCH" --limit 50 --json databaseId,status,conclusion,headSha 2> /dev/null | jq --arg s "$1" 'map(select(.headSha == $s))' 2> /dev/null)" || { ci_own="[]"; return 1; }   # a failed read is no empty look
+  [ "$(jq 'length' <<< "$ci_own" 2> /dev/null || echo 0)" = 0 ] || { ci_empty=2; return 0; }   # found: a later empty listing starts nothing
   ci_empty=$((ci_empty + 1)); [ "$ci_empty" = 2 ] || return 1
   err="$(gh workflow run "$CI_DISPATCH" --ref "$branch" 2>&1)" \
     || bail 4 "cannot start CI: 'gh workflow run $CI_DISPATCH --ref $branch' failed (the workflow needs an on.workflow_dispatch trigger, and its file must also be on the default branch): ${err//$'\n'/ }"
