@@ -79,6 +79,11 @@ def pytest_terminal_summary(terminalreporter):   # each CI leg shows its margin:
         terminalreporter.write_line(f"WARNING: {msg}", yellow=True)
     for nodeid, secs in sorted(spent.items(), key=lambda kv: -kv[1])[:3]:
         terminalreporter.write_line(f"slowest: {secs:6.2f} s {nodeid[:150]}")
+    files = {}   # TEMPORARY (#596): worker time per file on the CI runner
+    for nodeid, secs in spent.items():
+        f = nodeid.split("::")[0]
+        files[f] = files.get(f, 0) + secs
+    terminalreporter.write_line("PROBE files: " + " ".join(f"{f}={s:.0f}" for f, s in sorted(files.items(), key=lambda kv: -kv[1])))
 
 
 @pytest.fixture(autouse=True)
