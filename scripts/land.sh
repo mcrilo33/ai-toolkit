@@ -182,7 +182,7 @@ ci_poll() {   # 0 once the runs for $1 have settled (ci_state = green|red), 1 wh
     def ok: .conclusion == "success" or .conclusion == "skipped" or .conclusion == "neutral";
     . + $own |
     (if length == 0 or any(.[]; .status != "completed") then "pending" elif all(.[]; ok) then "green" else "red" end),
-    ([.[] | select(.status == "completed" and (ok | not)) | .databaseId | select(. != null)] | unique[])' <<< "$runs")" || o=pending
+    ([.[] | select(.status == "completed" and (ok | not)) | .databaseId | select(. != null) | tostring] | unique[])' <<< "$runs")" || o=pending
   ci_state="${o%%$'\n'*}"; ci_red="${o#"$ci_state"}"
   [ "$ci_state" != pending ]
 }
