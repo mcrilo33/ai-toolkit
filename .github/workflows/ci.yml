@@ -9,8 +9,7 @@ on:
 jobs:
   checks:
     # deliberate ceiling on suite duration; raising it is a reviewed decision
-    # (8 reviewed on 2026-11-24, temporary: back to 5 once the suite fits 5 minutes again)
-    timeout-minutes: 8
+    timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
