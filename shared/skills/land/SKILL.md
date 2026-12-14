@@ -9,7 +9,7 @@ argument-hint: "[issue number]"
 
 1. `review.sh <n> <tip>`: independent review on `origin/<base>...<tip sha>`, the exact commit that lands (a branch
    that moves during the review is refused); REQUEST_CHANGES stops here.
-2. CI green for the exact tip (`gh run list --commit <sha>`); `--local-gate` runs `$CHECK_CMD` instead
+2. CI green for the exact tip (`gh run list --commit <sha>`; with `CI_DISPATCH` set, `land.sh` starts that run itself); `--local-gate` runs `$CHECK_CMD` instead
    (no CI yet).
 3. Base moved? merge it into the spoke branch and push, then wait for CI again.
 4. `git merge --ff-only`, `git push origin <base>`, `gh issue close -c "landed in <sha>"`, delete the remote branch.
