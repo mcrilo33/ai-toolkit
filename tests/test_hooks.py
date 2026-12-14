@@ -93,6 +93,8 @@ def shared(tmp_path_factory):  # one repo per worker: the table tests only read 
 def places(tmp_path, shared):  # a private copy of the repo for the tests that move refs or commit, with the absolute paths git keeps in its pointer files moved to it
     base = tmp_path / "repo"
     shutil.copytree(shared["base"], base, symlinks=True)
+    (base / "link").unlink()   # it points into the shared repo: the writes below must not reach that one
+    (base / "link").symlink_to(base / "1-x")
     for f in (base / "root/.git/config", *base.glob("root/.git/worktrees/*/gitdir"), *base.glob("*/.git")):
         if f.is_file():
             f.write_text(f.read_text().replace(str(shared["base"]), str(base)))
