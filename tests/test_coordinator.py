@@ -481,6 +481,21 @@ def test_a_needs_input_escalation_batched_with_its_permission_request_neither_bl
         assert "msg_p" in (tmp_path / "state/run_t/held").read_text().split()   # queued for --status and the human, not orphaned
 
 
+def test_an_orca_approval_closed_escalation_after_its_permission_request_neither_blocks_nor_abandons_the_worker_nor_drops_the_reply(C):   # #597: Orca closes its own approval channel ~2 min after the relay posted the request, with no stopReason
+    opened = {"approvalId": "apr_1", "state": "open", "allowedActions": ["allow", "deny"]}
+    closed = {"approvalId": "apr_1", "state": "answered", "allowedActions": [], "outcome": {"by": "terminal-only", "decision": None}}
+    C.mail([msg("escalation", "msg_stop", stopReason="needs-input", approval=opened), msg("question", "msg_p", question=PQ),
+            {**msg("escalation", "msg_closed", approval=closed), "body": "Closed for Orca; a person must answer it in the worker's terminal: approval apr_1"}])
+    r = C.go("--answer", "attended")
+    assert r.returncode == 0 and left_alive(C) and "Orca closed its approval apr_1 (terminal-only)" in r.stdout and C.calls("orca orchestration check ack")
+    C.mail()
+    permission_inbox(C, ["msg_p"])
+    C.spool("msg_p", "allow")   # the human's answer, queued after the closing escalation
+    C.go("--answer", "attended")
+    rep = C.calls("orca orchestration reply")[0]
+    assert (arg(rep, "--id"), arg(rep, "--body")) == ("msg_p", "allow") and not C.spooled("msg_p")
+
+
 @pytest.mark.parametrize("reason, line", [("needs-input", "worker ctx_1 is at a prompt (needs-input)"), ("finished", "worker ctx_1 ended a turn without worker_done (finished)"),
                                          ("background-wait", "worker ctx_1 waits on its background task")])   # a finished turn is a worker idle between turns: the sweep owns it (#553); so is one waiting on its own background task (#555)
 def test_a_needs_input_finished_or_background_wait_escalation_alone_is_logged_and_blocks_nothing_at_once(C, reason, line, tmp_path):
