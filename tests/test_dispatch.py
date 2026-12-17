@@ -281,7 +281,8 @@ def screen(*lines):
 
 
 FULLSCREEN_Q = screen("", "  Try the new fullscreen renderer?", "", "   \u276f 1. Yes, try it", "     2. Not now", "", "  enter to confirm \u00b7 esc to cancel")
-AUTO_Q = screen("\u256d" + "\u2500" * 30, "\u2502 Make auto mode your default permission mode?", "\u2502  \u276f 1. Yes, make it the default", "\u2502    2. No, keep asking", "\u2570" + "\u2500" * 30, "  Enter to confirm \u00b7 Esc to cancel")
+LAUNCH_LINE = "\u276f /Users/x/orca/workspaces/p/7-fix/.ai-toolkit/bin/claude-spoke --model sonnet --effort high --dangerously-skip-permissions"   # the shell prompt and the launch line: it starts with the choice marker too
+AUTO_Q = screen(LAUNCH_LINE, "", "  Make auto mode your default permission mode?", "  Auto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky actions and prompt injection before", "  executing, runs the ones it assesses as lower-risk, and blocks the rest.", "  \u276f Yes, set auto mode as my default permission mode", "    No, keep accept edits", "  enter to confirm \u00b7 esc to decline")   # the screen captured on Claude Code 2.1.351 (#600): unnumbered choices, an esc to decline footer
 BYPASS_Q = screen("  WARNING: Claude Code running in Bypass Permissions mode", "  \u276f 1. No, exit", "    2. Yes, I accept", "  Enter to confirm \u00b7 Esc to cancel")
 TRUST_Q = screen("  Do you trust the files in this folder?", "  \u276f 1. Yes, I trust this folder", "    2. No, exit", "  Enter to confirm \u00b7 Esc to cancel")   # question-shaped: only the exclusion keeps the Escape off it
 NOT_READY = ['{"result":{"dispatchId":"ctx_1","state":"starting"}}', '{"result":{"dispatchId":"ctx_1","state":"outcome_unknown","turnStart":"unobserved"}}']
@@ -303,10 +304,11 @@ def test_a_start_that_is_not_ready_with_a_startup_question_on_screen_gets_one_es
 @pytest.mark.parametrize("start, tail", [
     ('{"result":{"dispatchId":"ctx_1","state":"ready"}}', FULLSCREEN_Q),   # ready: nothing to dismiss, not even read
     (NOT_READY[0], screen("  \u276f", "  ? for shortcuts")),   # no question on the screen
-    (NOT_READY[0], '{"result":{"terminal":{"source":"screen-unavailable","tail":["  \u276f 1. Yes, try it","  esc to cancel"]}}}'),   # not the rendered screen: not recognised
+    (NOT_READY[0], screen(LAUNCH_LINE)),   # a shell prompt showing only the launch line: the choice marker alone is not a question
+    (NOT_READY[0], '{"result":{"terminal":{"source":"screen-unavailable","tail":["  \u276f 1. Yes, try it","  enter to confirm \u00b7 esc to cancel"]}}}'),   # not the rendered screen: not recognised
     (NOT_READY[0], BYPASS_Q),   # Esc would exit claude
     (NOT_READY[0], TRUST_Q),
-], ids=["ready", "plain-screen", "screen-unavailable", "bypass-dialog", "trust-dialog"])
+], ids=["ready", "plain-screen", "launch-line-only", "screen-unavailable", "bypass-dialog", "trust-dialog"])
 def test_no_key_is_sent_when_the_start_is_ready_or_the_screen_shows_no_startup_question(d, start, tail):
     d.stubs.reply("orca.orchestration_worker_start", start)
     d.stubs.reply("orca.terminal_read", tail)
