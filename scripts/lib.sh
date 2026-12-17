@@ -354,12 +354,13 @@ wait_until() {
 # (default "No, exit"): Down+Enter. A shell startup prompt (oh-my-zsh's update question) can eat the typed launch line's first byte and leave
 # the shell failing to run the launcher: the line is re-typed once, never on a timeout alone (it would land in claude's TUI). dispatch.sh uses it for a new worker and for a retry, so a retried worker keeps the shim's env.
 _trust_dialog_up() { orca_json terminal read --terminal "$1" --screen | jq -e --arg re "${2:-No, exit}" '.result.terminal.tail | join(" ") | test($re)' > /dev/null; }   # $2: what the dialog shows (default: the choice the keys below act on). The rendered screen: a plain read of a live TUI comes back blank (#599)
-# A Claude startup question (fullscreen renderer, auto mode as default...) is recognised by its shape, not its title: a selected numbered choice (a marker,
-# leading blanks or a box border before it) and an "esc to cancel" footer. The folder-trust and bypass-mode dialogs have that shape too, and Esc exits claude there.
+# A Claude startup question (fullscreen renderer, auto mode as default...) is recognised by its shape, not its title: a selected choice, numbered or not (a marker,
+# leading blanks or a box border before it), and an "enter to confirm · esc to cancel|decline" footer. The footer carries the recognition: the launch line and Claude's
+# input box start with the marker too. The folder-trust and bypass-mode dialogs have that shape too, and Esc exits claude there.
 _startup_question_up() {
   orca_json terminal read --terminal "$1" --screen | jq -e '.result.terminal
     | select((.source // "screen") != "screen-unavailable") | .tail
-    | (any(.[]; test("^[\\s│┃║|]*[❯›>]\\s*[0-9]+[.)]")) and any(.[]; test("esc to cancel"; "i")))
+    | (any(.[]; test("^[\\s│┃║|]*[❯›>]\\s*\\S")) and any(.[]; test("enter to confirm.{1,5}esc to (cancel|decline)"; "i")))
       and (join(" ") | test("No, exit|trust this folder|Bypass Permissions"; "i") | not)' > /dev/null 2>&1
 }
 dismiss_startup_question() { if _startup_question_up "$1"; then orca terminal send --terminal "$1" --text $'\e' --json > /dev/null || true; fi; }   # once, never a second key; a failed send must not fail a dispatch Orca already started. Orca keeps waiting on the dispatch and types the brief when the question is gone
