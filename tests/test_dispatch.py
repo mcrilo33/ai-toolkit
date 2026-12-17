@@ -239,6 +239,7 @@ def test_trust_dialog_is_dismissed_with_down_then_enter(d):
     sends = [c for c in d.orca() if c[:2] == ["terminal", "send"]]
     assert sends == [["terminal", "send", "--terminal", "term_agent", "--text", "\x1b[B"],
                      ["terminal", "send", "--terminal", "term_agent", "--enter"]]
+    assert all("--screen" in c for c in d.orca() if c[:2] == ["terminal", "read"])   # a plain read of a live TUI comes back blank (#599)
 
 
 AGENT_READINESS_FAILED = '{"result":{"state":"failed","failedStage":"agent_readiness"}}'
@@ -273,6 +274,51 @@ def test_a_trust_dialog_without_the_no_exit_choice_while_claude_is_not_up_yet_ex
     r = d.go("7", DISPATCH_TRIES=2)
     assert r.returncode == 4 and "claude once in " + d.root in r.stderr
     assert not any(c[:2] in (["terminal", "send"], ["orchestration", "worker-start"]) for c in d.orca())
+
+
+def screen(*lines):
+    return json.dumps({"result": {"terminal": {"source": "screen", "tail": list(lines)}}})
+
+
+FULLSCREEN_Q = screen("", "  Try the new fullscreen renderer?", "", "   \u276f 1. Yes, try it", "     2. Not now", "", "  enter to confirm \u00b7 esc to cancel")
+AUTO_Q = screen("\u256d" + "\u2500" * 30, "\u2502 Make auto mode your default permission mode?", "\u2502  \u276f 1. Yes, make it the default", "\u2502    2. No, keep asking", "\u2570" + "\u2500" * 30, "  Enter to confirm \u00b7 Esc to cancel")
+BYPASS_Q = screen("  WARNING: Claude Code running in Bypass Permissions mode", "  \u276f 1. No, exit", "    2. Yes, I accept", "  Enter to confirm \u00b7 Esc to cancel")
+NOT_READY = ['{"result":{"dispatchId":"ctx_1","state":"starting"}}', '{"result":{"dispatchId":"ctx_1","state":"outcome_unknown","turnStart":"unobserved"}}']
+ESCAPE = ["terminal", "send", "--terminal", "term_agent", "--text", "\x1b"]
+
+
+@pytest.mark.parametrize("start", NOT_READY, ids=["starting", "unobserved"])
+@pytest.mark.parametrize("question", [FULLSCREEN_Q, AUTO_Q], ids=["fullscreen", "auto-mode"])   # #599: Orca reports a start whose turn is not observed with exit 0 while a startup question waits
+def test_a_start_that_is_not_ready_with_a_startup_question_on_screen_gets_one_escape_and_succeeds(d, start, question):
+    d.stubs.reply("orca.orchestration_worker_start", start)
+    d.stubs.reply("orca.terminal_read", question)
+    r = d.go("7")
+    assert r.returncode == 0, r.stderr
+    assert [c for c in d.orca() if c[:2] == ["terminal", "send"]] == [ESCAPE]
+    assert all("--screen" in c for c in d.orca() if c[:2] == ["terminal", "read"]) and any(c[:2] == ["terminal", "read"] for c in d.orca())
+    assert any(c[:2] == ["worktree", "set"] for c in d.orca()) and d.record.exists()
+
+
+@pytest.mark.parametrize("start, tail", [
+    ('{"result":{"dispatchId":"ctx_1","state":"ready"}}', FULLSCREEN_Q),   # ready: nothing to dismiss, not even read
+    (NOT_READY[0], screen("  \u276f", "  ? for shortcuts")),   # no question on the screen
+    (NOT_READY[0], '{"result":{"terminal":{"source":"screen-unavailable","tail":["  \u276f 1. Yes, try it","  esc to cancel"]}}}'),   # not the rendered screen: not recognised
+    (NOT_READY[0], BYPASS_Q),   # Esc would exit claude
+    (NOT_READY[0], TRUST_DIALOG),
+], ids=["ready", "plain-screen", "screen-unavailable", "bypass-dialog", "trust-dialog"])
+def test_no_key_is_sent_when_the_start_is_ready_or_the_screen_shows_no_startup_question(d, start, tail):
+    d.stubs.reply("orca.orchestration_worker_start", start)
+    d.stubs.reply("orca.terminal_read", tail)
+    r = d.go("7")
+    assert r.returncode == 0, r.stderr
+    assert not [c for c in d.orca() if c[:2] == ["terminal", "send"]]
+
+
+def test_a_startup_question_still_up_after_the_escape_gets_no_second_key(d):
+    d.stubs.reply("orca.orchestration_worker_start", NOT_READY[0])
+    d.stubs.reply("orca.terminal_read", FULLSCREEN_Q)   # the same screen on every read
+    assert d.go("7").returncode == 0
+    assert [c for c in d.orca() if c[:2] == ["terminal", "send"]] == [ESCAPE]
 
 
 ZSH_ERROR = "zsh: no such file or directory: Users/x/.ai-toolkit/bin/claude-spoke"
