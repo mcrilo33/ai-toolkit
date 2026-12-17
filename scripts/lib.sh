@@ -360,9 +360,9 @@ _startup_question_up() {
   orca_json terminal read --terminal "$1" --screen | jq -e '.result.terminal
     | select((.source // "screen") != "screen-unavailable") | .tail
     | (any(.[]; test("^[\\s│┃║|]*[❯›>]\\s*[0-9]+[.)]")) and any(.[]; test("esc to cancel"; "i")))
-      and (join(" ") | test("No, exit|trust this folder|Bypass Permissions"; "i") | not)' > /dev/null
+      and (join(" ") | test("No, exit|trust this folder|Bypass Permissions"; "i") | not)' > /dev/null 2>&1
 }
-dismiss_startup_question() { _startup_question_up "$1" && orca terminal send --terminal "$1" --text $'\e' --json > /dev/null; return 0; }   # once, never a second key: Orca keeps waiting on the dispatch and types the brief when the question is gone
+dismiss_startup_question() { if _startup_question_up "$1"; then orca terminal send --terminal "$1" --text $'\e' --json > /dev/null || true; fi; }   # once, never a second key; a failed send must not fail a dispatch Orca already started. Orca keeps waiting on the dispatch and types the brief when the question is gone
 _answer_trust_dialog() {
   orca terminal send --terminal "$1" --text $'\e[B' --json > /dev/null; sleep "${AI_TOOLKIT_POLL:-3}"
   orca terminal send --terminal "$1" --enter --json > /dev/null
