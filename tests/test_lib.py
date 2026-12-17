@@ -130,12 +130,13 @@ def test_free_account_keeps_a_record_up_to_a_week_ahead_and_drops_one_beyond(run
 LIMIT = "You've hit your limit · resets 6pm (Europe/Paris)"   # what claude -p prints at a usage limit: the whole output, one line
 
 
-def on_free(run, tmp_path, calls, accounts="max client", exhausted=(), run_id="run_t", warn=False):
+def on_free(run, tmp_path, calls, accounts="max client", exhausted=(), run_id="run_t", warn=False, login=True):
     """Run on_free_account on a command that answers its nth run with calls[n] = (rc, stdout, stderr) and logs the config directory and stdin it ran with; returns (result, runs, accounts marked exhausted)."""
     home, plan, state = tmp_path / "home", tmp_path / "plan", tmp_path / "state/run_t/exhausted"
     for d in (home / ".claude", home / ".claude-client", plan, state):
         d.mkdir(parents=True, exist_ok=True)
-    (home / ".claude-client/.claude.json").write_text('{"oauthAccount": {"emailAddress": "x"}}')
+    if login:
+        (home / ".claude-client/.claude.json").write_text('{"oauthAccount": {"emailAddress": "x"}}')
     if warn:   # a real file where the shared account's link goes: use_account says so on stderr, whatever it runs
         (home / ".claude/settings.json").write_text("{}\n")
         (home / ".claude-client/settings.json").write_text("{}\n")
@@ -188,6 +189,11 @@ def test_on_free_account_marks_a_usage_limit_and_retries_once_else_fails_as_toda
     assert set(marks) == marked and all(NOW < int(v) < NOW + 2 * 86400 for v in marks.values())   # until the reset
     assert ("tracing off" in r.stderr) == ("tracing off" in calls[len(runs) - 1][2]) and ("is not a link" in r.stderr) == bool(kw.get("warn"))   # each stream stays its own
     assert r.stdout == calls[len(runs) - 1][1] + f"rc={rc}\n"   # the last run's own stdout and the call's exit code come through
+
+
+def test_on_free_account_never_marks_a_retry_account_whose_login_is_refused(run, tmp_path):
+    r, runs, marks = on_free(run, tmp_path, [(1, LIMIT, "")], login=False)   # max hits its limit, use_account refuses client before the command opens its output: max's limit line must not be read again as client's
+    assert [a for a, _ in runs] == ["stored"] and set(marks) == {"max"} and r.stdout.endswith("rc=1\n") and "no login in" in r.stderr, r.stderr
 
 
 @pytest.mark.parametrize("name, listing, valid, listed", [
