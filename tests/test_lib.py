@@ -186,7 +186,7 @@ def test_on_free_account_marks_a_usage_limit_and_retries_once_else_fails_as_toda
     r, runs, marks = on_free(run, tmp_path, calls, **kw)
     assert [a for a, _ in runs] == ran and {i for _, i in runs} == {"the plan"} and r.stdout.endswith(f"rc={rc}\n"), r.stderr
     assert set(marks) == marked and all(NOW < int(v) < NOW + 2 * 86400 for v in marks.values())   # until the reset
-    assert ("tracing off" in r.stderr) == ("tracing off" in calls[0][2]) and ("is not a link" in r.stderr) == bool(kw.get("warn"))   # each stream stays its own
+    assert ("tracing off" in r.stderr) == ("tracing off" in calls[len(runs) - 1][2]) and ("is not a link" in r.stderr) == bool(kw.get("warn"))   # each stream stays its own
     assert r.stdout == calls[len(runs) - 1][1] + f"rc={rc}\n"   # the last run's own stdout and the call's exit code come through
 
 
