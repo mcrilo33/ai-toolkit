@@ -95,6 +95,8 @@ start_worker() {   # worker-start with the common flags; $@ = placement flags. S
     fi
     die "worker-start failed: $(printf '%s' "$out" | jq -c '{state: .result.state, stage: .result.failedStage}' 2> /dev/null)"
   done
+  # Exit 0 is also a start whose turn Orca has not observed (state starting, or outcome_unknown): a startup question may be holding claude (#599). One Escape; the override launch has no terminal to read.
+  [ -z "${term:-}" ] || [ "$(jq -r '.result.state // "ready"' <<< "$out" 2> /dev/null)" = ready ] || dismiss_startup_question "$term"
   disp="$(printf '%s' "$out" | jq -r '.result.dispatchId // empty')"; [ -n "$disp" ] || die "worker-start returned no dispatch id: nothing could verify this worker"
 }
 # --- launch path (06 Q1): DISPATCH_LAUNCH=twostep. After Orca's agentCmdOverrides.claude
