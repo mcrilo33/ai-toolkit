@@ -95,9 +95,17 @@ start_worker() {   # worker-start with the common flags; $@ = placement flags. S
     fi
     die "worker-start failed: $(printf '%s' "$out" | jq -c '{state: .result.state, stage: .result.failedStage}' 2> /dev/null)"
   done
+  disp="$(printf '%s' "$out" | jq -r '.result.dispatchId // empty')"
   # Exit 0 is also a start whose turn Orca has not observed (state starting, or outcome_unknown): a startup question may be holding claude (#599). One Escape; the override launch has no terminal to read.
-  [ -z "${term:-}" ] || [ "$(jq -r '.result.state // "ready"' <<< "$out" 2> /dev/null)" = ready ] || dismiss_startup_question "$term"
-  disp="$(printf '%s' "$out" | jq -r '.result.dispatchId // empty')"; [ -n "$disp" ] || die "worker-start returned no dispatch id: nothing could verify this worker"
+  # The folder-trust dialog is answered instead, once, and read again (#602): Orca still holds this dispatch and types the brief when claude is ready, so worker-start is not run again.
+  # Still up, or a layout the keys are not known for: no other key, Orca's dispatch is stopped (it is not recorded here yet) and the root needs trusting by hand. The bypass-mode dialog gets no key.
+  if [ -n "${term:-}" ] && [ "$(jq -r '.result.state // "ready"' <<< "$out" 2> /dev/null)" != ready ]; then
+    if _trust_dialog_up "$term" "trust this folder"; then
+      { _trust_folder_dialog_up "$term" && _answer_trust_dialog "$term" && wait_until 5 "${AI_TOOLKIT_POLL:-3}" _trust_dialog_gone "$term"; } \
+        || { [ -z "$disp" ] || orca_mutate orchestration worker-stop --dispatch "$disp" > /dev/null 2>&1 || true; trust_root_exit; }
+    else dismiss_startup_question "$term"; fi
+  fi
+  [ -n "$disp" ] || die "worker-start returned no dispatch id: nothing could verify this worker"
 }
 # --- launch path (06 Q1): DISPATCH_LAUNCH=twostep. After Orca's agentCmdOverrides.claude
 # points at bin/claude-spoke, flip the default below to `override` (a single worker-start, no terminal step).

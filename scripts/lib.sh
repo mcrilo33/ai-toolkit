@@ -353,7 +353,12 @@ wait_until() {
 # (OTel env), waited on until claude is up; prints its handle. The first run in a repo root meets Claude's trust dialog
 # (default "No, exit"): Down+Enter. A shell startup prompt (oh-my-zsh's update question) can eat the typed launch line's first byte and leave
 # the shell failing to run the launcher: the line is re-typed once, never on a timeout alone (it would land in claude's TUI). dispatch.sh uses it for a new worker and for a retry, so a retried worker keeps the shim's env.
-_trust_dialog_up() { orca_json terminal read --terminal "$1" --screen | jq -e --arg re "${2:-No, exit}" '.result.terminal.tail | join(" ") | test($re)' > /dev/null; }   # $2: what the dialog shows (default: the choice the keys below act on). The rendered screen: a plain read of a live TUI comes back blank (#599)
+# The choice the keys below act on is SELECTED ("No, exit" with the marker on it): were Yes selected first, Down+Enter would pick "No, exit". The bypass-mode dialog has it selected too, and Down+Enter is its accept.
+_NO_EXIT_SELECTED='.result.terminal | select((.source // "screen") != "screen-unavailable") | .tail | any(.[]; test("^[\\s│┃║|]*[❯›>]\\s*([0-9]+\\.\\s*)?No, exit"))'
+# $2: any layout whose screen text matches it; without it, the selected-"No, exit" test. The rendered screen: a plain read of a live TUI comes back blank (#599)
+_trust_dialog_up() { orca_json terminal read --terminal "$1" --screen | jq -e --arg re "${2:-}" 'if $re != "" then .result.terminal.tail | join(" ") | test($re) else '"$_NO_EXIT_SELECTED"' end' > /dev/null; }
+_trust_folder_dialog_up() { orca_json terminal read --terminal "$1" --screen | jq -e "($_NO_EXIT_SELECTED) and (.result.terminal.tail | join(\" \") | test(\"trust this folder\"))" > /dev/null; }   # the folder-trust dialog in the layout the keys are known for (#602): not the bypass-mode dialog
+_trust_dialog_gone() { ! _trust_dialog_up "$1" "trust this folder"; }
 # A Claude startup question (fullscreen renderer, auto mode as default...) is recognised by its shape, not its title: a selected choice, numbered or not (a marker,
 # leading blanks or a box border before it), and an "enter to confirm · esc to cancel|decline" footer. The footer carries the recognition: the launch line and Claude's
 # input box start with the marker too. The folder-trust and bypass-mode dialogs have that shape too, and Esc exits claude there.
