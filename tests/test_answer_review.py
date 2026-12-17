@@ -25,8 +25,7 @@ LEAN = (*ALWAYS, "python-style")   # the rule files a layout test writes: the al
 ON_DEMAND_AT = {"checkout": "shared/rules/on-demand/workflow.md", "synced": ".ai-toolkit/rules/workflow.md"}   # a rule the reviewer is only told about, never given in full
 
 
-ACCOUNT_CASES = [pytest.param(True, "run_t", ".claude-client", id="first-exhausted"), pytest.param(False, "run_t", None, id="first-free"),
-                 pytest.param(True, "", None, id="no-run")]   # the account a loop call runs on: the first one not exhausted in the Run's spool; without a run id, the login it has
+ACCOUNT_CASES = [pytest.param(True, "run_t", ".claude-client", id="first-exhausted"), pytest.param(True, "", None, id="no-run")]   # the account a loop call runs on: the first one not exhausted in the Run's spool (the free first is test_lib's pick); without a run id, the login it has
 
 
 def on_accounts(tmp_path, exhausted, run_id):   # a project listing "max client", the Run's spool, a login for client; the env of a call
