@@ -127,6 +127,69 @@ def test_free_account_keeps_a_record_up_to_a_week_ahead_and_drops_one_beyond(run
     assert (r.stdout, f.exists()) == (("client", True) if kept else ("max", False)) and "integer" not in r.stderr, r.stderr
 
 
+LIMIT = "You've hit your limit · resets 6pm (Europe/Paris)"   # what claude -p prints at a usage limit: the whole output, one line
+
+
+def on_free(run, tmp_path, calls, accounts="max client", exhausted=(), run_id="run_t", warn=False):
+    """Run on_free_account on a command that answers its nth run with calls[n] = (rc, stdout, stderr) and logs the config directory and stdin it ran with; returns (result, runs, accounts marked exhausted)."""
+    home, plan, state = tmp_path / "home", tmp_path / "plan", tmp_path / "state/run_t/exhausted"
+    for d in (home / ".claude", home / ".claude-client", plan, state):
+        d.mkdir(parents=True, exist_ok=True)
+    (home / ".claude-client/.claude.json").write_text('{"oauthAccount": {"emailAddress": "x"}}')
+    if warn:   # a real file where the shared account's link goes: use_account says so on stderr, whatever it runs
+        (home / ".claude/settings.json").write_text("{}\n")
+        (home / ".claude-client/settings.json").write_text("{}\n")
+    for i, (rc, out, err) in enumerate(calls, 1):
+        (plan / f"{i}.rc").write_text(str(rc))
+        (plan / f"{i}.out").write_text(out)
+        (plan / f"{i}.err").write_text(err)
+    cmd = tmp_path / "cmd.sh"
+    cmd.write_text(f"""#!/bin/bash
+d={plan}; n=$(($(cat "$d/n" 2>/dev/null || echo 0) + 1)); echo $n > "$d/n"
+printf '%s|%s\\n' "${{CLAUDE_CONFIG_DIR:-stored}}" "$(cat)" >> "$d/log"
+[ -f "$d/$n.rc" ] || exit 99
+cat "$d/$n.out"; cat "$d/$n.err" >&2; exit "$(cat "$d/$n.rc")"
+""")
+    cmd.chmod(0o755)
+    for a in exhausted:
+        (state / a).write_text(f"{NOW + 3600}\n")
+    before = {f.name: f.read_text() for f in state.iterdir()}
+    r = lib(run, f'load_env; rc=0; printf %s "the plan" | on_free_account "{run_id}" {cmd} || rc=$?; echo "rc=$rc"',
+            HOME=home, CLAUDE_ACCOUNTS=accounts, CLAUDE_CONFIG_DIR="", AITK_STATE_DIR=tmp_path / "state", AI_TOOLKIT_LOCAL_ENV=tmp_path / "none.env")
+    runs = [ln.split("|") for ln in (plan / "log").read_text().splitlines()] if (plan / "log").exists() else []
+    marks = {f.name: f.read_text() for f in state.iterdir() if before.get(f.name) != f.read_text()}
+    return r, [(a.rsplit("/", 1)[-1], i) for a, i in runs], marks
+
+
+@pytest.mark.parametrize("exhausted, ran", [((), "stored"), (("max",), ".claude-client")], ids=["first-free", "first-exhausted"])
+def test_on_free_account_runs_the_command_on_the_first_account_not_exhausted(run, tmp_path, exhausted, ran):
+    r, runs, marks = on_free(run, tmp_path, [(0, "ok", "")], exhausted=exhausted)
+    assert (r.stdout, r.returncode, runs, marks) == ("ok" + "rc=0\n", 0, [(ran, "the plan")], {})   # the stdin reaches the command
+
+
+@pytest.mark.parametrize("calls, kw, ran, rc, marked", [
+    ([(1, LIMIT, ""), (0, "ok", "")], {}, ["stored", ".claude-client"], 0, {"max"}),   # usage limit: the account is exhausted until the reset, one retry on the next free one, with the same stdin
+    ([(1, "", LIMIT + "\n"), (0, "ok", "")], {}, ["stored", ".claude-client"], 0, {"max"}),   # on either stream
+    ([(1, LIMIT, "tracing off\n"), (0, "ok", "")], {}, ["stored", ".claude-client"], 0, {"max"}),   # a stray line on the other stream does not disable the failover
+    ([(1, LIMIT, ""), (0, "ok", "")], {"warn": True, "accounts": "client max"}, [".claude-client", "stored"], 0, {"client"}),   # nor does use_account's own warning
+    ([(1, LIMIT, ""), (1, LIMIT, "")], {}, ["stored", ".claude-client"], 1, {"max", "client"}),   # a second failure is the call's failure: no third run
+    ([(1, LIMIT, "")], {"exhausted": ("client",)}, ["stored"], 1, {"max"}),   # no free account for the retry
+    ([(1, "boom", "")], {}, ["stored"], 1, set()),   # any other failure
+    ([(0, LIMIT, "")], {}, ["stored"], 0, set()),   # the text on a success is the answer's own, never a limit
+    ([(1, "thinking\n" + LIMIT, "")], {}, ["stored"], 1, set()),   # one line is the whole output of a limit: a longer one is not
+    ([(1, LIMIT, "")], {"accounts": "max", "exhausted": ()}, ["stored"], 1, set()),   # unchanged: one listed account
+    ([(1, LIMIT, "")], {"accounts": ""}, ["stored"], 1, set()),   # zero
+    ([(1, LIMIT, "")], {"run_id": ""}, ["stored"], 1, set()),   # no run id
+    ([(1, LIMIT, "")], {"exhausted": ("max", "client")}, ["stored"], 1, set()),   # every account exhausted: as today, on the login it has, nothing picked so nothing marked
+], ids=["limit-stdout", "limit-stderr", "other-stream-line", "use-account-warning", "second-limit", "no-free-account", "other-failure", "limit-on-success", "longer-output", "one-account", "no-account", "no-run", "all-exhausted"])
+def test_on_free_account_marks_a_usage_limit_and_retries_once_else_fails_as_today(run, tmp_path, calls, kw, ran, rc, marked):
+    r, runs, marks = on_free(run, tmp_path, calls, **kw)
+    assert [a for a, _ in runs] == ran and {i for _, i in runs} == {"the plan"} and r.stdout.endswith(f"rc={rc}\n"), r.stderr
+    assert set(marks) == marked and all(NOW < int(v) < NOW + 2 * 86400 for v in marks.values())   # until the reset
+    assert ("tracing off" in r.stderr) == ("tracing off" in calls[0][2]) and ("is not a link" in r.stderr) == bool(kw.get("warn"))   # each stream stays its own
+    assert r.stdout == calls[len(runs) - 1][1] + f"rc={rc}\n"   # the last run's own stdout and the call's exit code come through
+
+
 @pytest.mark.parametrize("name, listing, valid, listed", [
     ("max", "max client", True, True), ("a-1", "a-1", True, True),
     ("other", "max client", True, False), ("cli", "max client", True, False), ("client", "", True, False),   # a whole entry of the list, never a part of one

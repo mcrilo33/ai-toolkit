@@ -1748,6 +1748,23 @@ def test_the_triage_session_does_not_inherit_the_loops_orca_pane_identity(C, mon
     assert C.stubs.calls("claude") and not re.search(r"^ORCA_(PANE_KEY|TAB_ID|WORKTREE_ID|TERMINAL_HANDLE|AGENT_HOOK_\w+)=", env, re.M) and "PATH=" in env
 
 
+@pytest.mark.parametrize("call", ["answer", "triage"])
+def test_the_loops_own_calls_follow_the_account_list(C, tmp_path, monkeypatch, call):   # the answerer gets the Run id (it picks its own account); the triage session runs on the first account not exhausted
+    monkeypatch.delenv("STUB_NOENV")   # this test reads the stubs' env
+    (tmp_path / "home/.claude-client").mkdir(parents=True)
+    (tmp_path / "home/.claude-client/.claude.json").write_text('{"oauthAccount": {"emailAddress": "x"}}')
+    (tmp_path / "state/run_t/exhausted").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "state/run_t/exhausted/max").write_text(f"{int(time.time()) + 3600}\n")
+    if call == "answer":
+        C.mail([msg("question", "msg_q", question="PLAN: do X?")])
+    else:
+        C.stubs.reply("land.sh", f"{W}x\nlanded #1 in abc\n")
+        C.mail([{**msg("worker_done", "msg_d", outcome="succeeded"), "body": "DEFERRED: tidy x"}])
+    C.go("--answer", "auto", CLAUDE_ACCOUNTS="max client", CLAUDE_CONFIG_DIR="")
+    env = C.stubs.env("answer.sh" if call == "answer" else "claude")
+    assert ("RUN=run_t" in env.splitlines()) == (call == "answer") and (f"CLAUDE_CONFIG_DIR={tmp_path}/home/.claude-client" in env.splitlines()) == (call == "triage")
+
+
 def test_a_re_dispatch_for_a_worker_with_no_terminal_closes_none_rather_than_the_callers_active_one(C):
     C.stubs.reply("land.sh", f"{W}x\nland.sh: CI is red for abc\n", rc=4)
     C.workers({**C.row(), "agentTerminalHandle": None})

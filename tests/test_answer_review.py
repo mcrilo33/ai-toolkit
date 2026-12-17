@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,20 @@ ISSUE = '{"number":9,"title":"new","body":"new body"}'   # the live issue 9 the 
 OK = {"verdict": "APPROVE", "blockers": [], "warnings": [{"text": "a.py:1 - nit", "rule": "none"}], "tdd_followed": True, "tests_weakened": False, "summary": "fine"}
 LEAN = (*ALWAYS, "python-style")   # the rule files a layout test writes: the always-given ones and one conditional, enough to tell "given in full" from "inventory only"
 ON_DEMAND_AT = {"checkout": "shared/rules/on-demand/workflow.md", "synced": ".ai-toolkit/rules/workflow.md"}   # a rule the reviewer is only told about, never given in full
+
+
+ACCOUNT_CASES = [pytest.param(True, "run_t", ".claude-client", id="first-exhausted"), pytest.param(False, "run_t", None, id="first-free"),
+                 pytest.param(True, "", None, id="no-run")]   # the account a loop call runs on: the first one not exhausted in the Run's spool; without a run id, the login it has
+
+
+def on_accounts(tmp_path, exhausted, run_id):   # a project listing "max client", the Run's spool, a login for client; the env of a call
+    home = tmp_path / "home"
+    (home / ".claude-client").mkdir(parents=True, exist_ok=True)
+    (home / ".claude-client/.claude.json").write_text('{"oauthAccount": {"emailAddress": "x"}}')
+    (tmp_path / "state/run_t/exhausted").mkdir(parents=True, exist_ok=True)
+    if exhausted:
+        (tmp_path / "state/run_t/exhausted/max").write_text(f"{int(time.time()) + 3600}\n")
+    return {"CLAUDE_ACCOUNTS": "max client", "AITK_STATE_DIR": tmp_path / "state", "RUN": run_id, "CLAUDE_CONFIG_DIR": ""}
 
 
 def finding(text, rule="none"):
@@ -407,3 +422,20 @@ def test_the_rules_given_in_full_are_the_always_on_ones_plus_those_whose_paths_m
 def test_the_shipped_code_quality_paths_cover_shell_and_the_process_rules_are_never_given_in_full(R):
     head, _, _ = review_head(R, ["scripts/x.sh"], Path(REVIEW).parent.parent / "shared/rules")
     assert "# Code Quality" in head and "# Python Code Style" not in head and "# Operational Gotchas" not in head and "# Agent Orchestration" not in head
+
+
+def config_dir(env):   # the CLAUDE_CONFIG_DIR a stub call saw ("" = none)
+    return next((ln.partition("=")[2] for ln in env.splitlines() if ln.startswith("CLAUDE_CONFIG_DIR=")), "")
+
+
+@pytest.mark.parametrize("exhausted, run_id, ran", ACCOUNT_CASES)
+def test_answer_runs_on_the_first_listed_account_not_exhausted(A, tmp_path, exhausted, run_id, ran):
+    r = A.go("ANSWER: approve\n", input="PLAN: do X", **on_accounts(tmp_path, exhausted, run_id))
+    assert r.returncode == 0 and r.stdout == "approve\n" and config_dir(A.stubs.env("claude")) == (f"{tmp_path}/home/{ran}" if ran else "")
+    assert A.stdin().startswith("PLAN: do X")   # the question reaches the call whichever account runs it
+
+
+@pytest.mark.parametrize("exhausted, run_id, ran", ACCOUNT_CASES)
+def test_review_runs_on_the_first_listed_account_not_exhausted(R, tmp_path, exhausted, run_id, ran):
+    r = R.go(OK, **on_accounts(tmp_path, exhausted, run_id))
+    assert r.returncode == 0 and "SUMMARY: fine" in r.stdout and config_dir(R.stubs.env("claude")) == (f"{tmp_path}/home/{ran}" if ran else "")
