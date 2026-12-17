@@ -328,7 +328,7 @@ on_free_account() {
   if ! acct="$(free_account "$run")"; then rc=0; printf '%s' "$in" | "$@" || rc=$?; return "$rc"; fi
   of="$(mktemp)"; ef="$(mktemp)"
   for try in 1 2; do
-    rc=0; msg=""
+    rc=0; msg=""; : > "$of"; : > "$ef"   # a try that never reaches the command (use_account refused) must not leave the previous try's limit line to be read as its own
     printf '%s' "$in" | ( use_account claude "$acct" && "$@" > "$of" 2> "$ef" ) || rc=$?   # use_account's own words (stderr) reach the caller, never the text tested below
     if [ "$rc" != 0 ]; then for f in "$of" "$ef"; do if _claude_limit "$(< "$f")"; then msg="$(< "$f")"; break; fi; done; fi
     [ -n "$msg" ] || break
