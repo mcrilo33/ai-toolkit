@@ -32,7 +32,7 @@ $issue
 
 Mode: $mode
 Spend auto-approve: below $spend USD"   # the answerer's own last two lines, written here and never from the worker: the rule keys on them (attended = the loop's routine test and a hand-over, auto = always answer; spend = the priced total below which a spend raise is routine)
-out="$(cd "$wt" && printf '%s' "$q" | CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 claude -p --model "$ANSWER_MODEL" --append-system-prompt-file "$rule" --allowedTools Read,Grep,Glob \
+out="$(cd "$wt" && printf '%s' "$q" | on_free_account "${RUN:-}" env CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 claude -p --model "$ANSWER_MODEL" --append-system-prompt-file "$rule" --allowedTools Read,Grep,Glob \
   --setting-sources "" --strict-mcp-config --settings '{"autoMemoryEnabled":false}' --no-session-persistence)" || die "claude failed"
 last="$(printf '%s\n' "$out" | sed '/^[[:space:]]*$/d' | tail -n 1)"
 body="$(printf '%s' "$last" | sed -n 's/^ANSWER:[[:space:]]*\(.*[^[:space:]]\)[[:space:]]*$/\1/p')"; rc=0

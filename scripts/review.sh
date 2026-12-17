@@ -89,7 +89,7 @@ VALID='def finds: type == "array" and all(type == "object" and (.text | type == 
 v=""
 for _ in 1 2; do
   # The prompt goes on stdin: --allowedTools is variadic and would swallow a trailing positional argument.
-  out="$(cd "$wt" && printf '%s' "$prompt" | CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 claude -p --model "$REVIEW_MODEL" --agents "$agents" --agent code-review \
+  out="$(cd "$wt" && printf '%s' "$prompt" | on_free_account "${RUN:-}" env CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 claude -p --model "$REVIEW_MODEL" --agents "$agents" --agent code-review \
     --setting-sources "" --strict-mcp-config --settings '{"autoMemoryEnabled":false}' --effort "$effort" --disallowedTools "$blocked" --no-session-persistence \
     --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*)")" || out=""
   v="$(printf '%s\n' "$out" | sed '/^```/d' | jq -c --argjson rules "$rules" "select($VALID)" 2> /dev/null)" || v=""
