@@ -232,9 +232,10 @@ def test_a_model_footer_cannot_inject_into_the_terminal_command(d):
     assert d.go("--retry-of", "ctx_1", "--task", "task_7", "--model", "", "7").returncode == 2   # an empty one is no override: not silently ignored
 
 
-def test_trust_dialog_is_dismissed_with_down_then_enter(d):
+@pytest.mark.parametrize("dialog", ["TRUST_SCREEN", "BYPASS_Q"])   # the bypass dialog has "No, exit" selected too: Down+Enter is its accept (docs/architecture.md, Setup step 5)
+def test_a_startup_dialog_with_no_exit_selected_is_dismissed_with_down_then_enter(d, dialog):
     d.stubs.reply("orca.terminal_show", '{"result":{"terminal":{}}}', n=1)
-    d.stubs.reply("orca.terminal_read", '{"result":{"terminal":{"tail":["Do you trust this folder?","1. Yes","2. No, exit"]}}}')
+    d.stubs.reply("orca.terminal_read", globals()[dialog])
     assert d.go("7").returncode == 0
     sends = [c for c in d.orca() if c[:2] == ["terminal", "send"]]
     assert sends == [["terminal", "send", "--terminal", "term_agent", "--text", "\x1b[B"],
@@ -243,14 +244,13 @@ def test_trust_dialog_is_dismissed_with_down_then_enter(d):
 
 
 AGENT_READINESS_FAILED = '{"result":{"state":"failed","failedStage":"agent_readiness"}}'
-TRUST_DIALOG = '{"result":{"terminal":{"tail":["Do you trust this folder?","1. Yes","2. No, exit"]}}}'
 
 
 @pytest.mark.parametrize("retry_ok, rc", [(True, 0), (False, 4)])   # Orca can report claude while the dialog is still up: worker-start then meets it (#547)
 def test_a_worker_start_that_meets_the_trust_dialog_answers_it_retries_once_then_asks_for_the_trust(d, retry_ok, rc):
     d.stubs.reply("orca.orchestration_worker_start", AGENT_READINESS_FAILED, rc=1, n=1)
     d.stubs.reply("orca.orchestration_worker_start", '{"result":{"dispatchId":"ctx_1","state":"ready"}}' if retry_ok else AGENT_READINESS_FAILED, rc=0 if retry_ok else 1, n=2)
-    d.stubs.reply("orca.terminal_read", TRUST_DIALOG)
+    d.stubs.reply("orca.terminal_read", TRUST_SCREEN)
     r = d.go("7")
     assert r.returncode == rc, r.stderr
     assert [c for c in d.orca() if c[:2] == ["terminal", "send"]] == [["terminal", "send", "--terminal", "term_agent", "--text", "\x1b[B"],
@@ -284,7 +284,10 @@ FULLSCREEN_Q = screen("", "  Try the new fullscreen renderer?", "", "   \u276f 1
 LAUNCH_LINE = "\u276f /Users/x/orca/workspaces/p/7-fix/.ai-toolkit/bin/claude-spoke --model sonnet --effort high --dangerously-skip-permissions"   # the shell prompt and the launch line: it starts with the choice marker too
 AUTO_Q = screen(LAUNCH_LINE, "", "  Make auto mode your default permission mode?", "  Auto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky actions and prompt injection before", "  executing, runs the ones it assesses as lower-risk, and blocks the rest.", "  \u276f Yes, set auto mode as my default permission mode", "    No, keep accept edits", "  enter to confirm \u00b7 esc to decline")   # the screen captured on Claude Code 2.1.351 (#600): unnumbered choices, an esc to decline footer
 BYPASS_Q = screen("  WARNING: Claude Code running in Bypass Permissions mode", "  \u276f 1. No, exit", "    2. Yes, I accept", "  Enter to confirm \u00b7 Esc to cancel")
-TRUST_Q = screen("  Do you trust the files in this folder?", "  \u276f 1. Yes, I trust this folder", "    2. No, exit", "  Enter to confirm \u00b7 Esc to cancel")   # question-shaped: only the exclusion keeps the Escape off it
+TRUST_SCREEN = screen(" Saying yes trusts that whole repository, including anything added there later, and its settings can run commands.", " \u276f No, exit", "   Yes, I trust this folder and its repository", " enter to confirm \u00b7 esc to cancel")   # the screen captured on Claude Code 2.1.351 (#602): "No, exit" is the selected choice
+TRUST_YES_FIRST = screen(" Do you trust the files in this folder?", " \u276f Yes, I trust this folder and its repository", "   No, exit", " enter to confirm \u00b7 esc to cancel")   # Down+Enter would pick "No, exit" here
+TRUST_NO_EXIT_CHOICE = screen("Do you trust this folder?", "\u276f 1. Yes, I trust this folder", "  2. No, continue without these permissions")   # the variant shown when the folder sets up hooks (#547)
+GONE = screen("  \u276f", "  ? for shortcuts")
 NOT_READY = ['{"result":{"dispatchId":"ctx_1","state":"starting"}}', '{"result":{"dispatchId":"ctx_1","state":"outcome_unknown","turnStart":"unobserved"}}']
 ESCAPE = ["terminal", "send", "--terminal", "term_agent", "--text", "\x1b"]
 
@@ -307,14 +310,41 @@ def test_a_start_that_is_not_ready_with_a_startup_question_on_screen_gets_one_es
     (NOT_READY[0], screen(LAUNCH_LINE)),   # a shell prompt showing only the launch line: the choice marker alone is not a question
     (NOT_READY[0], '{"result":{"terminal":{"source":"screen-unavailable","tail":["  \u276f 1. Yes, try it","  enter to confirm \u00b7 esc to cancel"]}}}'),   # not the rendered screen: not recognised
     (NOT_READY[0], BYPASS_Q),   # Esc would exit claude
-    (NOT_READY[0], TRUST_Q),
-], ids=["ready", "plain-screen", "launch-line-only", "screen-unavailable", "bypass-dialog", "trust-dialog"])
+], ids=["ready", "plain-screen", "launch-line-only", "screen-unavailable", "bypass-dialog"])
 def test_no_key_is_sent_when_the_start_is_ready_or_the_screen_shows_no_startup_question(d, start, tail):
     d.stubs.reply("orca.orchestration_worker_start", start)
     d.stubs.reply("orca.terminal_read", tail)
     r = d.go("7")
     assert r.returncode == 0, r.stderr
     assert not [c for c in d.orca() if c[:2] == ["terminal", "send"]]
+
+
+@pytest.mark.parametrize("start", NOT_READY, ids=["starting", "unobserved"])
+def test_a_start_that_is_not_ready_with_the_trust_dialog_up_answers_it_once_and_succeeds(d, start):   # #602: Orca reports a start waiting on the dialog with exit 0
+    d.stubs.reply("orca.orchestration_worker_start", start)
+    d.stubs.reply("orca.terminal_read", TRUST_SCREEN, n=1)
+    d.stubs.reply("orca.terminal_read", TRUST_SCREEN, n=2)
+    d.stubs.reply("orca.terminal_read", GONE)   # the dialog is gone on the re-read after the answer
+    r = d.go("7")
+    assert r.returncode == 0, r.stderr
+    assert [c for c in d.orca() if c[:2] == ["terminal", "send"]] == [["terminal", "send", "--terminal", "term_agent", "--text", "\x1b[B"],
+                                                                      ["terminal", "send", "--terminal", "term_agent", "--enter"]]   # never an Escape: it exits claude here
+    assert len([c for c in d.orca() if c[:2] == ["orchestration", "worker-start"]]) == 1   # Orca still holds this dispatch
+    assert all("--screen" in c for c in d.orca() if c[:2] == ["terminal", "read"])
+    assert any(c[:2] == ["worktree", "set"] for c in d.orca()) and d.record.exists()
+
+
+@pytest.mark.parametrize("screen_up, keys", [(TRUST_SCREEN, 2), (TRUST_YES_FIRST, 0), (TRUST_NO_EXIT_CHOICE, 0)], ids=["still-up-after-the-answer", "yes-selected-first", "no-exit-choice-missing"])
+def test_a_start_that_is_not_ready_with_a_trust_dialog_that_stays_up_stops_the_dispatch_and_exits_4(d, screen_up, keys):
+    d.stubs.reply("orca.orchestration_worker_start", NOT_READY[0])
+    d.stubs.reply("orca.orchestration_worker_stop", '{"result":{"ok":true}}')
+    d.stubs.reply("orca.terminal_read", screen_up)   # the same screen on every read
+    r = d.go("7")
+    assert r.returncode == 4 and "claude once in " + d.root in r.stderr
+    assert len([c for c in d.orca() if c[:2] == ["terminal", "send"]]) == keys   # only Down+Enter, once, and only on the known layout
+    assert len([c for c in d.orca() if c[:2] == ["orchestration", "worker-start"]]) == 1
+    assert [c for c in d.orca() if c[:2] == ["orchestration", "worker-stop"]] == [["orchestration", "worker-stop", "--dispatch", "ctx_1"]]
+    assert not any(c[:2] == ["worktree", "set"] for c in d.orca()) and not d.record.exists() and not any(c[:2] == ["issue", "edit"] for c in d.stubs.calls("gh"))
 
 
 def test_a_failed_escape_does_not_fail_a_dispatch_orca_already_started(d):
