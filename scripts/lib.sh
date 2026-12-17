@@ -161,9 +161,15 @@ record_dispatch() {   # <run> <dispatch> <issue>
 # usage_limit_reset <escalation body>: rc 0 when the body is Orca's report of a usage-limit stop, prints the reset text (empty when the body gives none). Orca's body is its worker line ("Worker <term> hit an error while running task ..."), then the line "Error: Claude hit its usage limit.", then "Details from the agent: ... resets 6pm (Europe/Paris)", or "... resets Nov 28, 6pm (Europe/Paris)" / "... resets Dec 7 at 6pm (Europe/Paris)" when the reset is days away, as a weekly limit's is; a date prints as "Dec 7, 6pm (Europe/Paris)" whichever form it came in.
 # The one detection of this stop: the account failover (#556) and the model fallback (#551) both use it, so a change in Orca's wording is fixed in one place (until then the stop blocks the issue as any escalation does).
 usage_limit_reset() {
-  local re='resets (([A-Z][a-z]{2} [0-9]{1,2})(, | at ))?([0-9]{1,2}(:[0-9]{2})?[ap]m( \([A-Za-z0-9_/+-]+\))?)' head=${1%%$'\n'Details from the agent:*}
+  local head=${1%%$'\n'Details from the agent:*}
   [[ ${1%%$'\n'*} == "Worker "*" hit an error while running task "* && $'\n'$head$'\n' == *$'\n'"Error: Claude hit its usage limit."$'\n'* ]] || return 1   # Orca's framing only: what follows "Details from the agent:" is the agent's text, and a worker quoting the phrase must not move an account
-  if [[ ${1:${#head}} =~ $re ]]; then printf '%s' "${BASH_REMATCH[2]:+${BASH_REMATCH[2]}, }${BASH_REMATCH[4]}"; fi
+  _reset_text "${1:${#head}}"
+  return 0
+}
+# _reset_text <text>: the reset a usage-limit text names ("resets 6pm (Europe/Paris)", "resets Dec 7 at 6pm (Europe/Paris)"), as reset_epoch reads it; empty when it names none.
+_reset_text() {
+  local re='resets (([A-Z][a-z]{2} [0-9]{1,2})(, | at ))?([0-9]{1,2}(:[0-9]{2})?[ap]m( \([A-Za-z0-9_/+-]+\))?)'
+  if [[ $1 =~ $re ]]; then printf '%s' "${BASH_REMATCH[2]:+${BASH_REMATCH[2]}, }${BASH_REMATCH[4]}"; fi
   return 0
 }
 # _civil_days <y> <m> <d>: days since 1970-01-01 of a Gregorian date, by arithmetic alone (no `date -j`/`-d`: BSD and GNU alike).
@@ -304,6 +310,33 @@ free_account() {
     rm -f "$f"; printf '%s' "$a"; return 0
   done
   return 1
+}
+# _claude_limit <stream text>: rc 0 when a headless claude's whole stream is its usage-limit line ("You've hit your weekly limit · resets Dec 7 at 6pm (Europe/Paris)"): one line, nothing else (a model's reply that quotes the phrase is longer and exits 0, so it never moves an account).
+_claude_limit() {
+  local t re='^[[:space:]]*You[^[:space:]]{0,4}ve hit your .*limit'
+  t="$(printf '%s' "$1" | sed '/^[[:space:]]*$/d')"
+  [[ $t != *$'\n'* && $t =~ $re ]]
+}
+# on_free_account <run> <cmd...>: the stdin goes to cmd on the first listed account not exhausted (free_account, then use_account in a subshell), so a loop's own headless claude follows CLAUDE_ACCOUNTS like a worker does. Fails with a usage-limit line
+# (on stdout or on stderr, exit not 0): that account is recorded exhausted until its reset and cmd runs once more, on the next free account. Any other failure, a second failure or no free account is the command's own, as today; a project that lists
+# fewer than two accounts, a call with no run id and a Run whose accounts are all exhausted run cmd as it is.
+on_free_account() {
+  local run="$1" in acct of ef rc try f msg
+  shift
+  if ! valid_run "$run" || ! multi_account; then "$@"; return; fi
+  in="$(cat)"
+  if ! acct="$(free_account "$run")"; then rc=0; printf '%s' "$in" | "$@" || rc=$?; return "$rc"; fi
+  of="$(mktemp)"; ef="$(mktemp)"
+  for try in 1 2; do
+    rc=0; msg=""
+    printf '%s' "$in" | ( use_account claude "$acct" && "$@" > "$of" 2> "$ef" ) || rc=$?   # use_account's own words (stderr) reach the caller, never the text tested below
+    if [ "$rc" != 0 ]; then for f in "$of" "$ef"; do if _claude_limit "$(< "$f")"; then msg="$(< "$f")"; break; fi; done; fi
+    [ -n "$msg" ] || break
+    mark_exhausted "$run" "$acct" "$(reset_epoch "$(_reset_text "$msg")")"
+    [ "$try" = 1 ] && acct="$(free_account "$run")" || break
+  done
+  cat "$of"; cat "$ef" >&2; rm -f "$of" "$ef"
+  return "$rc"
 }
 
 # usage_exit <msg>: caller misuse, exit 2 (die is exit 1: a failed operation).
