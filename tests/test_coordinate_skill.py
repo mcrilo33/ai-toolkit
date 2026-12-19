@@ -99,6 +99,8 @@ def test_a_question_is_turned_into_exactly_one_of_three_replies_and_never_a_blin
     q = section("The queue")
     assert q.count("--reply <message-id> ") >= 3 and "afk-answering" in q and re.search(r"never .*approve|unless the user", q, re.I)
     assert re.search(r"being answered by the loop.{0,80}not (a decision|presented)", q, re.I | re.S)   # --status prints a plan the loop still answers apart from the queue
+    amend = next(ln for ln in q.split("\n") if "changes what the issue asks" in ln)   # #603: the gates read the issue body only, so a change of scope or ceiling is written there, never offered as a comment
+    assert "issue body" in amend and "## Amendments" in amend and "a comment may echo it but never replaces it" in amend and "or a comment" not in SKILL
 
 
 def test_a_permission_question_is_shown_to_the_user_answered_only_with_their_decision_and_commented_without_the_command():

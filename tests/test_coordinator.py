@@ -328,6 +328,7 @@ def test_dispatch_queues_a_one_line_request_in_the_same_spool_and_reply_and_disp
     for n, msg, named in (("10", "a" * 1001, ("1001", "1000")), ("11", "first line\nsecond line", ("newline",)), ("12", "first line\n", ("newline",))):
         r = C.go("--dispatch", n, msg, ORCA_TERMINAL_HANDLE="", AITK_STATE_DIR="")
         assert r.returncode == 2 and all(w in r.stderr for w in named) and not (q / n).exists() and not list(q.glob(".*")), (n, r.stderr)
+        assert n != "10" or ("issue body" in r.stderr and "comment" not in r.stderr)   # #603: the gates read the body only, a comment is no place for long guidance
     assert C.go("--dispatch", "7", "--cancel", ORCA_TERMINAL_HANDLE="", AITK_STATE_DIR="").returncode == 0 and not (q / "7").exists() and (q / "8").exists()   # a request that can never run is withdrawn, not left in --status
     assert C.go("--reply", "msg_q", "approve", run_id=None).returncode == 2 and C.go("--dispatch", "7", run_id=None).returncode == 2   # no --run: refused
 
