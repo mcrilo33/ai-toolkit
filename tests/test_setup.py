@@ -153,8 +153,27 @@ def test_refresh_recopies_claude_and_task_md_but_keeps_run_id_and_a_failed_fetch
     assert r.returncode != 0 and ".claude" in r.stderr and not (wt / ".ai-toolkit/setup-done").exists()
 
 
-def test_archive_is_a_noop_and_orca_yaml_points_at_real_scripts(run, tmp_path):
-    assert all(run(["bash", f"{V2}/scripts/archive.sh"], cwd=tmp_path).returncode == 0 for _ in range(2))
+def test_archive_copies_the_worktree_tmp_entries_and_orca_yaml_points_at_real_scripts(run, tmp_path):
+    root, wt = tmp_path / "root", tmp_path / "wt-a"
+    (wt / "tmp.x").mkdir(parents=True)
+    (wt / "tmp.x/a.json").write_text("{}")
+    (wt / "tmp.y").write_text("y")
+    (wt / "tracked.py").write_text("t")
+    root.mkdir()
+    hook = lambda w: run(["bash", f"{V2}/scripts/archive.sh"], cwd=w, ORCA_ROOT_PATH=root, ORCA_WORKTREE_PATH=w)
+    got = lambda: sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
+    assert hook(wt).returncode == 0
+    want = ["tmp.archive/wt-a/tmp.x/a.json", "tmp.archive/wt-a/tmp.y"]
+    assert got() == want
+    assert hook(wt).returncode == 0 and got() == want and (root / want[1]).read_text() == "y"
+    bare = tmp_path / "wt-b"
+    bare.mkdir()
+    (bare / "tracked.py").write_text("t")
+    assert hook(bare).returncode == 0 and not (root / "tmp.archive/wt-b").exists()
+    (tmp_path / "blocked").mkdir()
+    (tmp_path / "blocked/tmp.archive").write_text("a file, not a directory")
+    r = run(["bash", f"{V2}/scripts/archive.sh"], cwd=wt, ORCA_ROOT_PATH=tmp_path / "blocked", ORCA_WORKTREE_PATH=wt)
+    assert r.returncode != 0
     text = (V2 / "orca.yaml").read_text()
     assert "setupAgentStartupPolicy: wait-for-setup" in text
     assert [(V2 / s).is_file() for s in re.findall(r"(?:setup|archive): \./(\S+)", text)] == [True, True]
