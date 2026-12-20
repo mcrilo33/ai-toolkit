@@ -221,7 +221,7 @@ def test_a_finished_land_human_round_is_presented_as_two_levels_with_a_three_opt
     rnd = next(ln for ln in SKILL.split("\n- ") if ln.startswith("**A finished round**"))
     assert "round report" in rnd and "artefact paths" in rnd and "quick decision" in rnd and "technical detail" in rnd
     assert "--dispatch <n> '<guidance>'" in rnd and "Land: auto" in rnd and "--dispatch <n> 'address: send worker_done again'" in rnd
-    assert re.search(r"removes the worktree and its gitignored artefacts", rnd) and "gh issue view <n> --comments" in rnd
+    assert "tmp.archive/<worktree>/" in rnd and "removes the worktree" not in rnd and "gh issue view <n> --comments" in rnd
     assert "never lands a `Land: human` issue" in next(ln for ln in SKILL.split("\n- ") if ln.startswith("**Land this**"))
 
 
