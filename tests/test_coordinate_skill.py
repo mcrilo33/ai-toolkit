@@ -235,6 +235,10 @@ def test_a_finished_land_human_round_is_presented_as_two_levels_with_a_three_opt
     ("skills/coordinate/SKILL.md", ["never tells the worker to \"escalate\"", "goes back verbatim", "approve with: code <code>", "operational-gotchas", "never as `done`", "nothing to pass back", "never a lasting secret or token", "add `code ` to a bare one"]),
     ("skills/solo-cycle/SKILL.md", ["grep -m1 '^SPEND_APPROVE_USD='", "never `Read` or `cat`", "prepaid provider account", "never mid-round", "never print the key"]),
     ("skills/solo-cycle/SKILL.md", ["Parallelise within the task", "concurrency groups", "its own explicit share of the ceiling", "rate limit", "`nohup`", "grep -m1 '^SPOKE_SUBAGENT_CAP='"]),
+    ("rules/on-demand/afk-answering.md", ["in every mode", "even when the issue says \"stop and ask\"", "not a change of scope", "approved ceiling", "stay below <the approved ceiling, else the threshold> USD", "never a raise past it", "cheaper equivalent"]),
+    ("skills/solo-cycle/SKILL.md", ["without an `ask`", "its `--max-usd` guards", "at each milestone", "projected total", "cheaper way", "cached replay"]),
+    ("skills/start-task/SKILL.md", ["cheapest equivalent path", "never add \"stop and ask\"", "needs no ceiling line"]),
+    ("skills/coordinate/SKILL.md", ["no card for a spend-only decision", "carries no \"stop and ask\""]),
     ("agents/bug-scoper.md", ["grep -m1 '^UPSTREAM_REPO='", "grep -m1 '^DISPATCH_LABEL='", "never `Read` or `cat`"]),
     ("agents/followup-scoper.md", ["grep -m1 '^UPSTREAM_REPO='", "grep -m1 '^DISPATCH_LABEL='", "never `Read` or `cat`"]),
     ("rules/on-demand/afk-answering.md", ["the human is away", "worker_done --outcome failed", "provider-account action", "whatever its priced total"]),
@@ -255,3 +259,9 @@ def test_the_spoke_subagent_cap_defaults_to_two_and_its_comment_ties_it_to_the_c
     lines = (V2 / "settings/ai-toolkit.env").read_text().splitlines()
     i = lines.index("SPOKE_SUBAGENT_CAP=2")   # the default the skill documents for an unset knob
     assert "CONCURRENCY_CAP" in lines[i - 1] + lines[i - 2]
+
+
+def test_the_spend_threshold_defaults_to_five_and_its_comment_says_what_watched_means():
+    lines = (V2 / "settings/ai-toolkit.env").read_text().splitlines()
+    i = lines.index("SPEND_APPROVE_USD=5")
+    assert "watched" in " ".join(lines[i - 4:i]) and "## Amendments" in " ".join(lines[i - 4:i])
