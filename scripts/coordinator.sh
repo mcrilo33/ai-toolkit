@@ -220,7 +220,7 @@ if [ "$status" = 1 ] || [ -n "$show_id" ]; then   # read-only: the Run, its live
     echo "    decide: re-dispatch (comment the guidance, then remove the blocked label, or --dispatch $n '<message>'), park it with the hold label, or close it"; done 3<<< "$bq"
   { round_q || true; } | while IFS=$'\t' read -r n t; do   # a finished Land: human round: the report is the issue's last comment
     echo "  finished round #$n $(printf '%s' "$t" | LC_ALL=C tr -d '\000-\037\177' | cut -c1-120)"
-    echo "    decide: read the report (gh issue view $n --comments), then the next round: bash $here/coordinator.sh --run $run --dispatch $n '<guidance>'; or land (it removes the worktree and its gitignored artefacts): gh issue view $n --json body -q .body | sed 's/^Land:.*/Land: auto/' | gh issue edit $n --body-file -  then  --dispatch $n 'address: send worker_done again'"; done
+    echo "    decide: read the report (gh issue view $n --comments), then the next round: bash $here/coordinator.sh --run $run --dispatch $n '<guidance>'; or land (it copies the worktree's tmp.* to tmp.archive/ in the main checkout, then removes the worktree and its other gitignored files): gh issue view $n --json body -q .body | sed 's/^Land:.*/Land: auto/' | gh issue edit $n --body-file -  then  --dispatch $n 'address: send worker_done again'"; done
   [ -z "$hov" ] || echo "handed over to the webhook:$hov"   # not decisions: the receiver answers them (--reply), the first answer wins
   [ -z "$mine" ] || echo "being answered by the loop:$mine"   # not decisions: no text, no reply command
   orph="$(jq -r 'select(.orphan) | .id' <<< "$oq" | tr '\n' ' ')"; [ -z "$orph" ] || echo "orphaned (no dispatch, not a decision): $orph(read: --show <id>; dismiss: --reply <id> 'revise: <why>', or deny for a permission request)"
@@ -535,9 +535,9 @@ on_done() {
   [ "$(jq -r .state <<< "$v")" != CLOSED ] || { log "#$issue already landed (replayed worker_done)"; closed_cleanup 0; return 0; }   # a worktree still linked was never cleaned: closed outside a land
   ! jq -e --arg l "$AWAITING_LABEL" '.labels | map(.name) | index($l)' <<< "$v" > /dev/null || { log "#$issue already awaiting its merge into $MAIN_BRANCH (replayed worker_done)"; return 0; }
   land="$(issue_footer "$(jq -r '.body // ""' <<< "$v")" Land | LC_ALL=C tr -d '[:space:]' | LC_ALL=C tr '[:upper:]' '[:lower:]')"   # human = rounds, the human decides the land
-  if [ "$land" = human ]; then   # a round report, not an end: the worktree and its gitignored artefacts stay until the human lands
+  if [ "$land" = human ]; then   # a round report, not an end: the worktree and its gitignored files stay until the human lands (a land keeps tmp.* in tmp.archive/)
     log "#$issue: worker_done held (Land: human), not landed"; rep="$(jq -r '.body // ""' <<< "$1")"
-    comment "$issue" "Round finished, held for the human. The worker's report:"$'\n\n'"${rep:0:6000}"$'\n\n'"Next round: bash $here/coordinator.sh --run $run --dispatch $issue '<guidance>'. To land (it removes the worktree and its gitignored artefacts): gh issue view $issue --json body -q .body | sed 's/^Land:.*/Land: auto/' | gh issue edit $issue --body-file -  then  bash $here/coordinator.sh --run $run --dispatch $issue 'address: send worker_done again' (its next worker_done lands)."
+    comment "$issue" "Round finished, held for the human. The worker's report:"$'\n\n'"${rep:0:6000}"$'\n\n'"Next round: bash $here/coordinator.sh --run $run --dispatch $issue '<guidance>'. To land (it copies the worktree's tmp.* to tmp.archive/ in the main checkout, then removes the worktree and its other gitignored files): gh issue view $issue --json body -q .body | sed 's/^Land:.*/Land: auto/' | gh issue edit $issue --body-file -  then  bash $here/coordinator.sh --run $run --dispatch $issue 'address: send worker_done again' (its next worker_done lands)."
     [ "$answer" != attended ] || tell f "$issue" || true; return 0
   fi
   if jq -e '.labels | map(.name) | index("hold")' <<< "$v" > /dev/null; then   # the human's "do not land yet": the worktree stays, the batch ack still closes this delivery
