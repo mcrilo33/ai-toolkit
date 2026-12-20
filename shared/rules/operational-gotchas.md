@@ -59,7 +59,7 @@ Write probe output, repro scripts, and temp dirs under your own worktree (a fixe
 or a sibling worktree. A folder outside the worktree that receives the round's results (the human's Drive folder, for instance) is
 `$HOME/...` too: build and check under `./tmp.<name>/` and copy only the finished files there, so the cleanup `rm -r` never leaves the worktree. When removing a scratch dir with `rm -r`, write the path literally (`rm -r ./tmp.home`, or the scratchpad's path copied
 from the system prompt), never through a shell variable, `$(...)` or `$PWD/...` (`S=...; rm -rf "$S"`): `danger-guard` asks on an unexpanded
-`rm -r` target, and in auto mode that ask blocks the issue; removing a `./tmp.*` dir is optional, since `/tmp.*` is git-ignored and goes away with the worktree. In pytest, use the `tmp_path` fixture, not a hard-coded
+`rm -r` target, and in auto mode that ask blocks the issue; removing a `./tmp.*` dir is optional, since `/tmp.*` is git-ignored. On removal a worktree's `tmp.*` is copied to the main checkout's `tmp.archive/<worktree>/`; a worker's report gives the paths of its raw results there. In pytest, use the `tmp_path` fixture, not a hard-coded
 `/tmp/<name>` path.
 
 For a read-only look at another revision, use `git show <rev>:<path>`, `git diff <a> <b> -- <path>` or `git archive <rev> | tar -x -C <scratch>`,
