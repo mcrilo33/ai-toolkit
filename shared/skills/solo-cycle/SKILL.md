@@ -38,6 +38,15 @@ Paid spend (eval draws, model calls, a raised spend cap) is priced in the plan, 
 `Gate: none` is the **light lane**, set only by the user for that issue: it skips this gate and the in-spoke
 `code-review` (step 5); anchor, RED/GREEN, push and the independent review at land all stay. Never edit code, tests, or config before `approve` on a `plan` issue.
 
+## Parallelise within the task
+
+At the PLAN gate, group the plan's steps into **concurrency groups** and name them: every step that consumes no other step's output (independent paid runs, evaluations, replays, subagent passes, reads and greps) starts at the same time. Only a data dependency, a shared file being written, or a provider rate limit serialises.
+
+- **Spend ceilings hold when concurrent.** Each concurrent paid run gets its own explicit share of the ceiling (e.g. `--max-usd`); the shares sum to at most the approved ceiling, the plan states the split, and the `SPEND_APPROVE_USD` test is on that sum.
+- **Rate limits.** Runs on different providers or models go in parallel; calls to the same model on the same key respect its limit (e.g. an OpenRouter key at 20 requests/minute on Sonnet), so they are bounded or serial.
+- **Detach long paid runs**: one `nohup` process per run with its own log, watched by a monitor or an until-loop, never a foreground `sleep`, or they die with the session. Do the docs and report work while they run; on resume, read the logs rather than re-launching.
+- **Subagents**: at most `SPOKE_SUBAGENT_CAP` at once, read like `SPEND_APPROVE_USD` (`grep -m1 '^SPOKE_SUBAGENT_CAP='`, same two files; unset or not a number = 2).
+
 ## The cycle (per subtask)
 
 | # | Step | Outcome |
