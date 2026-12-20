@@ -160,8 +160,13 @@ def test_archive_copies_the_worktree_tmp_entries_and_orca_yaml_points_at_real_sc
     (wt / "tmp.y").write_text("y")
     (wt / "tracked.py").write_text("t")
     root.mkdir()
-    hook = lambda w: run(["bash", f"{V2}/scripts/archive.sh"], cwd=w, ORCA_ROOT_PATH=root, ORCA_WORKTREE_PATH=w)
-    got = lambda: sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
+
+    def hook(w):
+        return run(["bash", f"{V2}/scripts/archive.sh"], cwd=w, ORCA_ROOT_PATH=root, ORCA_WORKTREE_PATH=w)
+
+    def got():
+        return sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
+
     assert hook(wt).returncode == 0
     want = ["tmp.archive/wt-a/tmp.x/a.json", "tmp.archive/wt-a/tmp.y"]
     assert got() == want
