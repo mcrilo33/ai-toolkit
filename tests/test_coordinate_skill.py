@@ -234,6 +234,7 @@ def test_a_finished_land_human_round_is_presented_as_two_levels_with_a_three_opt
                                     "gcloud auth login --update-adc --no-launch-browser", "localhost:8085", "mkfifo", "pgrep -fl 'auth login'", "approve with: code <code>"]),
     ("skills/coordinate/SKILL.md", ["never tells the worker to \"escalate\"", "goes back verbatim", "approve with: code <code>", "operational-gotchas", "never as `done`", "nothing to pass back", "never a lasting secret or token", "add `code ` to a bare one"]),
     ("skills/solo-cycle/SKILL.md", ["grep -m1 '^SPEND_APPROVE_USD='", "never `Read` or `cat`", "prepaid provider account", "never mid-round", "never print the key"]),
+    ("skills/solo-cycle/SKILL.md", ["Parallelise within the task", "concurrency groups", "its own explicit share of the ceiling", "rate limit", "`nohup`", "grep -m1 '^SPOKE_SUBAGENT_CAP='"]),
     ("agents/bug-scoper.md", ["grep -m1 '^UPSTREAM_REPO='", "grep -m1 '^DISPATCH_LABEL='", "never `Read` or `cat`"]),
     ("agents/followup-scoper.md", ["grep -m1 '^UPSTREAM_REPO='", "grep -m1 '^DISPATCH_LABEL='", "never `Read` or `cat`"]),
     ("rules/on-demand/afk-answering.md", ["the human is away", "worker_done --outcome failed", "provider-account action", "whatever its priced total"]),
@@ -248,3 +249,9 @@ def test_no_worker_text_tells_the_reader_to_open_the_whole_local_env_file(path):
     text = (SHARED / path).read_text()
     mentions = [m.start() for m in re.finditer(r"ai-toolkit\.local\.env", text)]
     assert mentions and all("grep -m1" in text[max(0, i - 250):i + 250] for i in mentions)
+
+
+def test_the_spoke_subagent_cap_defaults_to_two_and_its_comment_ties_it_to_the_concurrency_cap():
+    lines = (V2 / "settings/ai-toolkit.env").read_text().splitlines()
+    i = lines.index("SPOKE_SUBAGENT_CAP=2")   # the default the skill documents for an unset knob
+    assert "CONCURRENCY_CAP" in lines[i - 1] + lines[i - 2]
