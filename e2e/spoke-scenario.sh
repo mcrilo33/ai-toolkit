@@ -79,7 +79,7 @@ jq -c '[{number, body, labels: {nodes: []}, blockedBy: {nodes: []}}]' "$E/issue.
 # graphql lists the open issues: empty once `issue close` was logged, like GitHub (else the coordinator would dispatch it again)
 printf '#!/bin/sh\necho "$*" >> %s/gh.log\ncase "$1 $2" in "issue view") cat %s/issue.json ;; "api graphql") if grep -q "^issue close" %s/gh.log; then echo "[]"; else cat %s/nodes.json; fi ;; esac\n' "$E" "$E" "$E" "$E" > "$E/gh"
 chmod +x "$E/gh"
-printf 'AI_TOOLKIT_GH=%s/gh\nCHECK_CMD="test -f hello.txt"\nLOCAL_GATE=1\nANSWER_MODEL=%s\n' "$E" "${E2E_ANSWER_MODEL:-claude-sonnet-5-5}" > "$S/.ai-toolkit/ai-toolkit.local.env"
+printf 'AI_TOOLKIT_GH=%s/gh\nCHECK_CMD="test -f hello.txt"\nLOCAL_GATE=1\nANSWER_MODEL=%s\n' "$E" "${E2E_ANSWER_MODEL:-claude-sonnet-5-6}" > "$S/.ai-toolkit/ai-toolkit.local.env"
 
 step=2; say "provisioned (sync.sh arrives in WP4; the issue is a stubbed gh, a real GitHub repo is not needed)"
 step=3; say "coordinator.sh --answer ${E2E_ANSWER:-auto} --cap 1 --drain, started in an Orca terminal on the scratch main"

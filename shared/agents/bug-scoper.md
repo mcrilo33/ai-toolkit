@@ -1,7 +1,7 @@
 ---
 name: bug-scoper
 description: "Investigate a defect, derive its real Scope:/Gate: footer, and file (or draft) a correctly-scoped GitHub bug issue — never fixes the bug."
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: high
 disallowedTools: Edit, Write, NotebookEdit
 skills:

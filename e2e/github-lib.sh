@@ -58,6 +58,6 @@ git -C "$G" push -q -f origin main
 for i in $(ghe issue list --state open --limit 200 --json number --jq '.[].number'); do ghe issue close "$i" > /dev/null; done
 for l in priority hold blocked; do ghe label create "$l" > /dev/null 2>&1 || true; done
 bash "$V2/scripts/sync.sh" "$G" --local-only > /dev/null || fail "sync.sh failed"
-printf 'CHECK_CMD="pytest -q"\nLOCAL_GATE=0\nANSWER_MODEL=%s\n' "${E2E_ANSWER_MODEL:-claude-sonnet-5-5}" > "$G/.ai-toolkit/ai-toolkit.local.env"
+printf 'CHECK_CMD="pytest -q"\nLOCAL_GATE=0\nANSWER_MODEL=%s\n' "${E2E_ANSWER_MODEL:-claude-sonnet-5-6}" > "$G/.ai-toolkit/ai-toolkit.local.env"
 bash "$V2/scripts/install.sh" "$G" > /dev/null 2>&1 || fail "install.sh failed"
 cd "$G"

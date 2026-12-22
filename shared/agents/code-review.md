@@ -1,7 +1,7 @@
 ---
 name: code-review
 description: "Review code changes for correctness, quality, and security as a skeptical reader — report findings, never modify code."
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: high
 disallowedTools: Edit, Write, NotebookEdit
 skills:

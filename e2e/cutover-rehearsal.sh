@@ -73,7 +73,7 @@ jq -n --arg b "$(printf 'Create hello.txt in the repo root containing exactly th
 jq -c '[{number, body, labels: {nodes: []}, blockedBy: {nodes: []}}]' "$E/issue.json" > "$E/nodes.json"
 # shellcheck disable=SC2016
 printf '#!/bin/sh\necho "$*" >> %s/gh.log\ncase "$1 $2" in "issue view") cat %s/issue.json ;; "api graphql") if grep -q "^issue close" %s/gh.log; then echo "[]"; else cat %s/nodes.json; fi ;; esac\n' "$E" "$E" "$E" "$E" > "$E/gh"
-chmod +x "$E/gh"; printf 'AI_TOOLKIT_GH=%s/gh\nCHECK_CMD="test -f hello.txt"\nLOCAL_GATE=1\nANSWER_MODEL=claude-sonnet-5-5\n' "$E" > .ai-toolkit/ai-toolkit.local.env
+chmod +x "$E/gh"; printf 'AI_TOOLKIT_GH=%s/gh\nCHECK_CMD="test -f hello.txt"\nLOCAL_GATE=1\nANSWER_MODEL=claude-sonnet-5-6\n' "$E" > .ai-toolkit/ai-toolkit.local.env
 : > "$E/coord.log"
 coord="$(orca_json terminal create --worktree "path:$C" --title coordinator --command \
   "bash $C/scripts/coordinator.sh --answer auto --cap 1 --drain > $E/coord.log 2>&1; echo \$? > $E/coord.rc" | jq -r '.result.terminal.handle // empty')"
