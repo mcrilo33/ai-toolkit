@@ -68,7 +68,7 @@ def test_two_step_launch_runs_the_exact_orca_calls_in_order(d):
     term = next(c for c in calls if c[:2] == ["terminal", "create"])
     assert term[2:6] == ["--worktree", f"path:{d.wt}", "--title", f"{NAME}-agent"]
     assert term[6] == "--command" and term[7].endswith(
-        "/bin/claude-spoke --model claude-sonnet-5-5 --effort high --dangerously-skip-permissions")
+        "/bin/claude-spoke --model claude-sonnet-5-6 --effort high --dangerously-skip-permissions")
     ws = worker_start(d)
     seed = ws[ws.index("--spec") + 1]
     assert ws == ["orchestration", "worker-start", "--run", "run_t", "--from", "term_coord", "--worktree", f"path:{d.wt}",
@@ -94,11 +94,11 @@ def test_seed_for_a_plan_gate_asks_before_coding_and_never_touches_the_base(d):
 
 
 def test_gate_none_and_model_footer_override_the_defaults(d):
-    d.stubs.reply("gh.issue_view", json.dumps({**ISSUE, "body": "x\nScope: a\nGate: none\nModel: claude-opus-5-5 medium\n"}))
+    d.stubs.reply("gh.issue_view", json.dumps({**ISSUE, "body": "x\nScope: a\nGate: none\nModel: claude-opus-5-6 medium\n"}))
     d.go("7")
     term = next(c for c in d.orca() if c[:2] == ["terminal", "create"])
-    assert term[7].endswith("--model claude-opus-5-5 --effort medium --dangerously-skip-permissions")
-    assert (d.record.parent / "model/ctx_1").read_text() == "claude-opus-5-5\n"   # the model a dispatch ran with, in the loop's own spool (#551)
+    assert term[7].endswith("--model claude-opus-5-6 --effort medium --dangerously-skip-permissions")
+    assert (d.record.parent / "model/ctx_1").read_text() == "claude-opus-5-6\n"   # the model a dispatch ran with, in the loop's own spool (#551)
     ws = worker_start(d)
     seed = ws[ws.index("--spec") + 1]
     assert "approve,revise" not in seed and "approve with" not in seed and "code-review" not in seed  # light lane: no PLAN gate, no in-worker review
@@ -228,7 +228,7 @@ def test_a_model_footer_cannot_inject_into_the_terminal_command(d):
     r = d.go("--retry-of", "ctx_1", "--task", "task_7", "--model", "x; touch /tmp/pwned", "7")   # the --model override passes the same check
     assert r.returncode == 1 and "bad Model" in r.stderr
     assert not any(c[:2] in (["terminal", "create"], ["orchestration", "worker-start"]) for c in d.orca())
-    assert d.go("--model", "claude-opus-5-5", "7").returncode == 2   # an override only makes sense for a relaunch
+    assert d.go("--model", "claude-opus-5-6", "7").returncode == 2   # an override only makes sense for a relaunch
     assert d.go("--retry-of", "ctx_1", "--task", "task_7", "--model", "", "7").returncode == 2   # an empty one is no override: not silently ignored
 
 
@@ -435,7 +435,7 @@ def test_override_launch_is_a_single_worker_start_on_a_new_worktree(d):
     seed = ws[ws.index("--spec") + 1]
     assert ws == ["orchestration", "worker-start", "--run", "run_t", "--from", "term_coord", "--worktree", "new-top-level",
                   "--repo", f"path:{d.root}", "--name", NAME, "--base-branch", "origin/main", "--agent", "claude",
-                  "--model", "claude-sonnet-5-5", "--effort", "high", "--task-title", "#7 Add Hello, World!", "--spec", seed,
+                  "--model", "claude-sonnet-5-6", "--effort", "high", "--task-title", "#7 Add Hello, World!", "--spec", seed,
                   "--timeout-ms", "120000"]
     assert not any(c[0] == "terminal" or c[:2] == ["worktree", "create"] for c in d.orca())
     assert d.orca()[-1] == ["worktree", "set", "--worktree", f"name:{NAME}", "--issue", "7", "--workspace-status", "in-progress"]
@@ -561,7 +561,7 @@ def test_retry_relaunches_through_the_same_two_step_path_and_reseeds_the_task(d)
     assert [c[:2] for c in calls] == [["worktree", "list"], ["worktree", "show"], ["terminal", "create"], ["terminal", "show"], ["orchestration", "worker-start"], ["worktree", "set"]]
     assert calls[0][2:4] == ["--repo", f"path:{d.root}"] and calls[1][2:4] == ["--worktree", f"path:{d.wt}"]   # the issue is resolved within this repo only (#531)
     assert calls[2][2:6] == ["--worktree", f"path:{d.wt}", "--title", f"{NAME}-agent"] and calls[2][7].endswith(
-        "/bin/claude-spoke --model claude-sonnet-5-5 --effort high --dangerously-skip-permissions")   # keeps the shim's OTel env
+        "/bin/claude-spoke --model claude-sonnet-5-6 --effort high --dangerously-skip-permissions")   # keeps the shim's OTel env
     assert calls[4] == ["orchestration", "worker-start", "--run", "run_t", "--from", "term_coord", "--worktree", f"path:{d.wt}",
                         "--terminal", "term_agent", "--task", "task_7", "--retry-of", "ctx_old", "--timeout-ms", "120000"]
     assert json.loads(r.stdout)["terminal"] == "term_agent" and ["issue", "edit", "7", "--add-label", "status:in-progress"] in d.stubs.calls("gh")
@@ -569,16 +569,16 @@ def test_retry_relaunches_through_the_same_two_step_path_and_reseeds_the_task(d)
 
 
 def test_a_model_retry_overrides_the_footer_and_is_recorded_a_later_retry_inherits_it_and_a_model_retry_spends_no_relaunch(d):
-    d.stubs.reply("gh.issue_view", json.dumps({**ISSUE, "body": ISSUE["body"] + "Model: claude-sonnet-5-5 medium\n"}))
+    d.stubs.reply("gh.issue_view", json.dumps({**ISSUE, "body": ISSUE["body"] + "Model: claude-sonnet-5-6 medium\n"}))
     stale_worktree(d)
     spool = d.record.parent
     d.stubs.reply("orca.orchestration_worker_start", '{"result":{"dispatchId":"ctx_2","state":"ready"}}')
-    assert d.go("--retry-of", "ctx_1", "--task", "task_7", "--model", "claude-opus-5-5", "7").returncode == 0
+    assert d.go("--retry-of", "ctx_1", "--task", "task_7", "--model", "claude-opus-5-6", "7").returncode == 0
     d.stubs.reply("orca.orchestration_worker_start", '{"result":{"dispatchId":"ctx_3","state":"ready"}}')
     assert d.go("--retry-of", "ctx_2", "--task", "task_7", "7").returncode == 0   # no --model: the retry keeps the model of the dispatch it replaces
     cmds = [c[7] for c in d.orca() if c[:2] == ["terminal", "create"]]
-    assert [c.split("/bin/claude-spoke ")[1] for c in cmds] == ["--model claude-opus-5-5 --effort medium --dangerously-skip-permissions"] * 2
-    assert [(spool / "model" / x).read_text() for x in ("ctx_2", "ctx_3")] == ["claude-opus-5-5\n"] * 2
+    assert [c.split("/bin/claude-spoke ")[1] for c in cmds] == ["--model claude-opus-5-6 --effort medium --dangerously-skip-permissions"] * 2
+    assert [(spool / "model" / x).read_text() for x in ("ctx_2", "ctx_3")] == ["claude-opus-5-6\n"] * 2
     assert (spool / "failover/ctx_2").exists() and not (spool / "failover/ctx_3").exists()   # rounds() leaves a model relaunch out, as an account failover (#556)
 
 
@@ -609,7 +609,7 @@ def test_address_starts_a_new_task_with_the_given_spec_on_a_fresh_terminal_in_th
     assert_refreshed_before_the_agent_starts(d, r)
     calls = d.orca()
     assert [c[:2] for c in calls] == [["worktree", "list"], ["worktree", "show"], ["terminal", "create"], ["terminal", "show"], ["orchestration", "worker-start"], ["worktree", "set"]]
-    assert calls[2][7].endswith("/bin/claude-spoke --model claude-sonnet-5-5 --effort high --dangerously-skip-permissions")
+    assert calls[2][7].endswith("/bin/claude-spoke --model claude-sonnet-5-6 --effort high --dangerously-skip-permissions")
     assert calls[4] == ["orchestration", "worker-start", "--run", "run_t", "--from", "term_coord", "--worktree", f"path:{d.wt}", "--terminal", "term_agent",
                         "--task-title", "#7 address", "--spec", "address: fix the blocker", "--timeout-ms", "120000"]
     assert (d.record / "ctx_3").read_text() == "7\n"

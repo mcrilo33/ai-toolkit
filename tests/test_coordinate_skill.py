@@ -30,7 +30,7 @@ def test_the_skill_exists_within_its_size_cap_with_claude_frontmatter():
     "land.sh --review", "blocked", "hold", "PERMISSION REQUEST", "allow", "deny", "COORD_IDLE_MIN", "orca orchestration worker-show --dispatch <id> --full", "observation.agentWait", "orca terminal read",
     "orca orchestration run-list", "afk-answering", "Scope:", "git log --since", "worker-list",
     "AI_TOOLKIT_DIR", "no toolkit guards", "bin/claude-spoke", "--wait", "run_in_background", "COORD_WATCH_SEC", "7200000",
-    "hand over now (Handover)", "COORD_HANDOVER_TOKENS", "orca agent launch", "--model claude-opus-5-5", "/coordinate attended --run <run>", "predecessor: <orca session id> <transcript path>", "--close-after-attach",
+    "hand over now (Handover)", "COORD_HANDOVER_TOKENS", "orca agent launch", "--model claude-opus-5-6", "/coordinate attended --run <run>", "predecessor: <orca session id> <transcript path>", "--close-after-attach",
     "/coordinate away", "--answer away", "NOTIFY_WEBHOOK_URL", "--position", "never both", "handed over to the webhook", "HANDOVER_PLAN_S", "attended --until"])   # the guards precondition: a session not started through the launcher says so
 def test_the_skill_covers_each_mechanic_of_the_brief(needle):
     assert needle in SKILL
@@ -64,12 +64,12 @@ def test_a_session_not_on_opus_restarts_once_before_its_first_loop_and_an_unknow
     assert re.search(r"restarted on Opus.{0,40}stop.{0,40}this session starts no loop", p)   # never a second loop beside the successor's
     assert re.search(r"unknown.{0,20}proceed.{0,20}never guess", p, re.S)
     assert re.search(r"`--restarted`.{0,40}skips this check", p)   # one restart at most: a successor still off Opus never opens another chat
-    assert SKILL.count("claude-opus-5-5") == 1 and "--model claude-opus-5-5" in section("Handover")   # a model bump is a one-line edit
+    assert SKILL.count("claude-opus-5-6") == 1 and "--model claude-opus-5-6" in section("Handover")   # a model bump is a one-line edit
 
 
 @pytest.mark.parametrize(("config", "turns", "session", "said"), [
-    pytest.param("", [("claude-opus-5-5", False), ("claude-fable-5-2", False)], "sid", ["claude-fable-5-2"], id="the-last-turn-counts"),
-    pytest.param("acct", [("claude-opus-5-5", False), ("claude-haiku-5-5", True), ("<synthetic>", False)], "sid", ["claude-opus-5-5"], id="only-real-main-thread-turns"),
+    pytest.param("", [("claude-opus-5-6", False), ("claude-fable-5-2", False)], "sid", ["claude-fable-5-2"], id="the-last-turn-counts"),
+    pytest.param("acct", [("claude-opus-5-6", False), ("claude-haiku-5-5", True), ("<synthetic>", False)], "sid", ["claude-opus-5-6"], id="only-real-main-thread-turns"),
     pytest.param("", [("claude-fable-5-2", False)], "other", [], id="no-transcript"),
 ])
 def test_the_model_read_prints_this_sessions_main_thread_model_and_unknown_prints_nothing(run, tmp_path, config, turns, session, said):

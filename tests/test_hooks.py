@@ -440,6 +440,7 @@ DATA, KILL, NO_RELAY, FLAG = "VERDICT: DATA\nWHY: only a message", {"JUDGE_SLEEP
 # scenario, the shim's reply and env, the outcome
 JUDGE_ROWS = [(RELAYED, reply, env, want) for reply, env, want in [
     (DATA, {}, "allow"), ("VERDICT: DATA", {}, "allow"), ("VERDICT: DATA\n\nWHY: a\\tb\\033[2Jc" + "x" * 250, {}, "allow"),
+    (DATA, {"DANGER_JUDGE_MODEL": "claude-opus-5-6"}, "allow"),  # an allowed stronger model is honoured
     (DATA, {"DANGER_JUDGE_MODEL": "claude-haiku-4-5-20251001"}, "allow"),  # no downgrade to the model that took a forged end marker for the end
     ("VERDICT: EXECUTES\nWHY: x", {}, "ask"), ("VERDICT: UNSURE", {}, "ask"), ("", {}, "ask"), (DATA, {"JUDGE_RC": 1}, "ask"),
     (DATA, KILL, "ask"), ("verdict: data", {}, "ask"), ("VERDICT: DATA please", {}, "ask"), ("I say VERDICT: DATA", {}, "ask"), ("WHY: x\nVERDICT: DATA", {}, "ask"),
@@ -463,7 +464,7 @@ def test_danger_guard_judge_clears_only_the_exact_data_verdict_and_anything_else
         assert (want == "allow") == (j.log.exists() and not j.log.is_symlink()), (scenario, reply, env)
         assert all(FLAGGED not in a for a in j.argv) and FLAGGED in j.stdin  # the command goes to the model on stdin, never argv
         assert all(j.argv[j.argv.index(f) + 1] == "" for f in ("--tools", "--setting-sources"))  # no tools, and no settings: so no hooks, no recursion
-        assert j.argv[j.argv.index("--model") + 1] == "claude-sonnet-5-5"
+        assert j.argv[j.argv.index("--model") + 1] == {"claude-opus-5-6": "claude-opus-5-6"}.get(env.get("DANGER_JUDGE_MODEL"), "claude-sonnet-5-6")
         assert f"WORKTREE: {j.root.resolve()}\n" in j.stdin and "sess-123/scratchpad/" in j.stdin  # the boundary the writes must stay inside: this session's scratchpad
         if want == "allow":
             text = j.log.read_text()  # one line of four tab-separated fields; the escape and the tab the judge wrote are gone

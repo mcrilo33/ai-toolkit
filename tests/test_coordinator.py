@@ -944,7 +944,7 @@ BLOCKED = issue_json(labels=["blocked"])
 DISPATCH_CASES = {   # a request that can run is run by dispatch.sh and consumed; one that cannot keeps its file with the reason on line 2 (only a closed issue and a plain request for an already running one are dropped)
     "plain": {}, "fresh-with-message": {"text": "do it test-first", "v7": BLOCKED, "why": "no worktree yet: a fresh worker reads only the issue body, put the message there and request again without one"},
     "kept-worktree-with-message": {"text": "do it test-first", "v7": BLOCKED, "kept": True, "expect": ("--address", "do it test-first", "--round", "7"), "label": True}, "kept-worktree-default-message": {"kept": True, "expect": "default"},
-    "kept-worktree-on-fallback": {"text": "do it test-first", "v7": BLOCKED, "kept": True, "fallback": True, "env": {"FALLBACK_MODEL": "claude-opus-5-5"}, "expect": ("--address", "do it test-first", "--round", "7"), "label": True},   # a human-requested round starts on the footer model whatever the earlier dispatch ran on (#566)
+    "kept-worktree-on-fallback": {"text": "do it test-first", "v7": BLOCKED, "kept": True, "fallback": True, "env": {"FALLBACK_MODEL": "claude-opus-5-6"}, "expect": ("--address", "do it test-first", "--round", "7"), "label": True},   # a human-requested round starts on the footer model whatever the earlier dispatch ran on (#566)
     "cap": {"cap": 1, "why": "waiting: for a free slot (cap 1)"}, "refused": {"refuses": True, "why": "waiting: dispatch: #7 is not ready: Scope overlaps #1 (dispatch.sh exit 3)"}, "closed": {"v7": issue_json(state="CLOSED"), "dropped": True},
     "hold": {"v7": issue_json(labels=["hold"]), "why": "on hold: remove the hold label to start it"}, "blocked-no-message": {"v7": BLOCKED, "why": "blocked: remove the label, or give a message to re-dispatch it"},
     "no-toolkit-label": {"v7": issue_json(labels=["bug"]), "env": {"DISPATCH_LABEL": "ai-toolkit"}, "why": "not a toolkit issue: it lacks the ai-toolkit label"},
@@ -958,7 +958,7 @@ DISPATCH_CASES = {   # a request that can run is run by dispatch.sh and consumed
 def test_a_queued_dispatch_request_runs_ahead_of_the_automatic_pick_within_the_cap_and_the_scope_rule(C, tmp_path, case):
     c = {"text": "", "cap": 3, "v7": issue_json(), **case}
     if c.get("fallback"):
-        spooled_model(tmp_path, "ctx_7", "claude-opus-5-5")
+        spooled_model(tmp_path, "ctx_7", "claude-opus-5-6")
     req = tmp_path / "state/run_t/requests/7"
     req.parent.mkdir(parents=True)
     req.write_text(c["text"] + "\n")
@@ -2197,7 +2197,7 @@ STOP = "usage limit on account max, resets 6pm (Europe/Paris)"
 BARE = f"usage limit, resets 6pm (Europe/Paris): {USAGE}"   # a project with no account list: the block carries Orca's text
 RETRY = "dispatch run_t --retry-of ctx_1 --task task_ctx_1"
 STOPPED = ["release ctx_1", "orca terminal close --terminal term_w --json"]   # the dispatch and the dead agent's terminal go before the replacement starts
-FABLE, OPUS = {"model/ctx_1": "claude-fable-5-2"}, "claude-opus-5-5"
+FABLE, OPUS = {"model/ctx_1": "claude-fable-5-2"}, "claude-opus-5-6"
 FAILED_OVER = {"failover/ctx_7": "", "dispatch/ctx_7": "1"}   # this issue was already moved to another account once
 BOTH = {**ACCOUNTS, "FALLBACK_MODEL": OPUS}
 LATER = str(int(time.time()) + 3600)   # an exhausted account's reset
@@ -2279,7 +2279,7 @@ def test_a_usage_limit_with_no_account_to_move_to_blocks_with_the_reset_time(C, 
     assert not relaunches(C) and (tmp_path / "state/run_t/exhausted/max").exists()
 
 
-FALLBACK = {"FALLBACK_MODEL": "claude-opus-5-5"}
+FALLBACK = {"FALLBACK_MODEL": "claude-opus-5-6"}
 
 
 def spooled_model(tmp_path, dispatch, model):   # the model a dispatch ran with: the loop's own record (dispatch.sh), never the worker's files
@@ -2291,12 +2291,12 @@ def test_a_usage_limit_relaunches_the_same_task_once_on_the_fallback_model(C, tm
     C.mail([limit_msg()])
     r = C.go(**FALLBACK)
     assert r.returncode == 0, r.stderr
-    assert relaunches(C) == [["--retry-of", "ctx_1", "--task", "task_ctx_1", "--model", "claude-opus-5-5", "1"]]
-    assert "usage limit on claude-fable-5-2: relaunched on claude-opus-5-5" in C.calls("gh issue comment")[0][-1]
+    assert relaunches(C) == [["--retry-of", "ctx_1", "--task", "task_ctx_1", "--model", "claude-opus-5-6", "1"]]
+    assert "usage limit on claude-fable-5-2: relaunched on claude-opus-5-6" in C.calls("gh issue comment")[0][-1]
     assert ["--add-label", "blocked"] not in [a[3:] for a in C.calls("gh issue edit")]
 
 
-@pytest.mark.parametrize("ran, want", [("claude-opus-5-5", ["--model", "claude-opus-5-5"]),   # the fallback is kept: the footer model is at its limit
+@pytest.mark.parametrize("ran, want", [("claude-opus-5-6", ["--model", "claude-opus-5-6"]),   # the fallback is kept: the footer model is at its limit
                                        ("claude-fable-5-2", [])])   # the footer model: no override (nor with no record: test_a_rejected_land_re_dispatches...)
 def test_an_automatic_address_round_keeps_the_fallback_model_the_dispatch_ran_on(C, tmp_path, ran, want):
     spooled_model(tmp_path, "ctx_1", ran)
