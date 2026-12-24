@@ -15,7 +15,7 @@ paths:
 
 ### UPGRADE markers
 
-When you deliberately stop short of the scalable version (a narrow happy path, a linear scan where a map would scale), leave a comment in the format `UPGRADE: <what to change> — <when or why it'd be worth it>`, for example `# UPGRADE: swap the linear scan for a set lookup if callers grow past ~100 items`. It records a conscious trade-off, so that minimal stays honest and reviewable, and the `followup-scoper` agent reads these markers; `TODO` and `FIXME` are for defects. The shortcut still does everything the task asked: a stub of requested behavior is not a shortcut.
+When you deliberately stop short of the scalable version (a narrow happy path, a linear scan where a map would scale), leave a comment in the format `UPGRADE: <what to change> — <when or why it'd be worth it>`, for example `# UPGRADE: swap the linear scan for a set lookup if callers grow past ~100 items`. It records a conscious trade-off, so that minimal stays honest and reviewable; `TODO` and `FIXME` are for defects. The shortcut still does everything the task asked: a stub of requested behavior is not a shortcut.
 
 ## Surgical Changes
 
