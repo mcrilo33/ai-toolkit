@@ -9,9 +9,9 @@ paths:
 
 ## Simplicity
 
-- Write the smallest complete solution: no abstraction, option, optimization or error handling for a case that has not arisen. If the result is much longer than the problem needs, rewrite it shorter.
+- Write the smallest complete solution: no abstraction, option or optimization for a need that has not arisen, and no error handling for a case that cannot happen. If the result is much longer than the problem needs, rewrite it shorter.
 - Before writing new code, prefer in this order: not needing it (drop a speculative requirement), the standard library, a feature of the platform or framework already in use, a dependency already installed, an existing helper or a one-line expression. A new dependency is not on this list: it is for what would take far more than a few lines to write, and it follows `guidelines` (Scope of a change).
-- Smallest never means cutting what protects: security checks (authentication, authorization, secret handling, safe defaults), the error paths that keep data from being lost, validation of input that crosses a trust boundary (user, network, file, environment), and accessibility in a UI.
+- Smallest never means cutting what protects: security checks (authentication, authorization, secret handling, safe defaults), the error paths that keep data from being lost, validation of input that crosses a trust boundary (user, network, file, environment), and accessibility in a UI. Such input is validated where it enters, even when the happy path is one line: a value the code cannot work with is rejected with an error that names the input, because a value accepted silently fails later, far from its cause.
 
 ### UPGRADE markers
 
