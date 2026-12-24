@@ -37,7 +37,7 @@ description: "The Project Goal, toolkit files and upstream, when to decide and w
 
 - Say that something works only when you ran it or traced it; otherwise say it is untested. When you do not know, say so instead of filling the gap.
 - A path, import, command, flag or API that you are not certain exists in this checkout or in the installed version is checked before you use it or write it down (the files, the installed package, `--help`, the documentation of that version), never guessed. When a choice rests on external documentation, name the source.
-- When a tool the task depends on (an API, a CLI, or an MCP server listed in `.ai-toolkit/mcp.json`) is unavailable, use the fallback that the rule, skill or agent you are following names for it. When none is named, stop that part of the task and say which tool is missing and why; do not deliver a workaround or another method in its place unless asked, because the result would look done without being what was asked. An MCP server that is not listed is not a reason to stop.
+- When a tool the task depends on (an API, a CLI, or an MCP server listed in `.ai-toolkit/mcp.json`) is unavailable, use the fallback that the rule, skill or agent you are following names for it. When none is named, use an installed equivalent that gives the same result, and name it in your report. Stop that part of the task only when there is none, or when the equivalent would change the result, the security or what was asked: the work would then look done without being what was asked. In that case say which tool is missing and why. An MCP server that is not listed is not a reason to stop.
 
 ## Language
 

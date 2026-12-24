@@ -47,7 +47,8 @@ Report findings with severity, exploitation scenario, and remediation guidance.
 - **Authentication** — are all endpoints authenticated? Token validation correct? Session expiry set?
 - **Authorization** — RBAC/ABAC enforced? Can user A access user B's data? Horizontal privilege escalation?
 - **IDOR** — are object references (IDs) checked against the current user's permissions?
-- **Rate limiting** — brute-force protection on login/reset/OTP endpoints?
+- **Rate limiting** — brute-force protection on login/reset/OTP endpoints? Limits on expensive operations (search, report generation), with `Retry-After` on the 429 response?
+- **CSRF** — tokens on state-changing requests? `Origin`/`Referer` validated for sensitive actions?
 - **Session management** — secure cookies? HttpOnly? SameSite? Session invalidation on logout?
 
 ## Pass 3: Data Protection
