@@ -53,7 +53,7 @@ parallel up to `CONCURRENCY_CAP` (~3-4: the usage window saturates).
 - **DEFINE**: acceptance criteria specific and testable; scope boundaries stated;
   failing test first for behavior changes.
 - **EXECUTE**: one change at a time; stay in `Scope:`; tests and docs updated with behavior (`code-quality`).
-- **VERIFY** (`verification-loop`): build, types, lint, tests, secrets, diff review, then `code-review`.
+- **VERIFY**: format and lint, run the tests of the code you touched, check the diff for secrets and leftovers, then `code-review`.
 - **PUSH**: conventional commits anchored `#<n>`; no debug leftovers; never push the base branch or `--no-verify`.
 
 ## Coordinator principles

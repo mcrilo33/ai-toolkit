@@ -111,4 +111,4 @@ On a `Land: human` issue (your seed or address text says so, and so does the iss
 
 ## Related
 
-`verification-loop` (pre-review pass), `land` (what happens after `worker_done`).
+`land` (what happens after `worker_done`).

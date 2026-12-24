@@ -1,5 +1,5 @@
 ---
-description: "Design principles (clarity, single responsibility, consistency), error handling, logging, performance, documentation, surgical changes, and dependency management"
+description: "Project decisions for code: simplicity and what to reach for before writing new code, UPGRADE markers, Surgical Changes, size limits, errors and comments, and the tests and docs that follow a behavior change"
 paths:
   - '**/*.{py,ts,tsx,js,jsx,go,rs,java,sh}'
   - 'bin/*'
@@ -7,186 +7,35 @@ paths:
 ---
 # Code Quality
 
-## Clarity Over Cleverness
+## Simplicity
 
-- Write code that reads like prose; optimize for the next developer
-- Explicit is better than implicit
-- Avoid premature optimization; profile before optimizing
-- No abstractions or speculative "flexibility" that wasn't requested
-- No error handling for impossible scenarios
-- If the implementation is significantly longer than needed, rewrite shorter
-- "Would a senior engineer say this is overcomplicated?" If yes, simplify.
+- Write the smallest complete solution: no abstraction, option, optimization or error handling for a case that has not arisen. If the result is much longer than the problem needs, rewrite it shorter.
+- Before writing new code, prefer in this order: not needing it (drop a speculative requirement), the standard library, a feature of the platform or framework already in use, a dependency already installed, an existing helper or a one-line expression. A new dependency is not on this list: it is for what would take far more than a few lines to write, and it follows `guidelines` (Scope of a change).
+- Smallest never means cutting what protects: security checks (authentication, authorization, secret handling, safe defaults), the error paths that keep data from being lost, validation of input that crosses a trust boundary (user, network, file, environment), and accessibility in a UI.
 
-## Reach Before You Write
+### UPGRADE markers
 
-Before authoring code, walk this ladder top to bottom and stop at the first rung that
-solves the problem. Write new code only when every rung above it has come up empty.
-
-1. **Does this need to exist?** The cheapest code is the code you don't write. Drop
-   speculative requirements; the best fix is often deleting the need.
-2. **Standard library?** Reach for what the language already ships before anything else.
-3. **Native platform feature?** Use the runtime, framework, or OS capability that's
-   already present (built-in HTTP client, env loader, scheduler) over a hand-rolled one.
-4. **Already-installed dependency?** Solve it with a library the project already depends
-   on before adding a new one. (Adopting a *new* dependency is governed by
-   Dependency Management below; verify its API under External API Verification.)
-5. **One line?** If a small expression or existing helper does it, write that — not a
-   new function, class, or abstraction.
-6. **Only then, minimal code.** Author the smallest version that meets the requirement.
-
-### Upgrade markers
-
-When you deliberately stop at a lower rung — a stub, a narrow happy path, an O(n) scan
-where a map would scale — leave a tagged comment naming the upgrade path so "minimal"
-stays honest and reviewable:
-
-```python
-# UPGRADE: swap the linear scan for a set lookup if callers grow past ~100 items
-```
-
-Format: `UPGRADE: <what to change> — <when or why it'd be worth it>`. It records a
-conscious trade-off, not a defect; reserve `TODO`/`FIXME` for those.
-
-### Non-negotiables
-
-Minimize everything *except* the following — never trade these away for brevity:
-
-- **Security** — authn/authz checks, secret handling, safe defaults
-- **Data-loss handling** — durability, transactions, and the error paths that protect
-  user data
-- **Trust-boundary validation** — validate every input crossing a boundary (user,
-  network, file, env), even when the happy path is one line
-- **Accessibility** — semantics, labels, and keyboard/screen-reader support in any UI
-
-"Minimal" means the smallest *complete* solution — never one that skipped the validation.
-
-## Single Responsibility
-
-- Each function should do one thing well
-- Each file/module should have a clear, singular purpose
-- If a function needs a comment explaining what it does, consider renaming or splitting it
-
-### Size Limits
-
-- **Functions**: ≤ 50 lines (excluding docstring/comments). If longer, split.
-- **Files**: ≤ 800 lines. If larger, decompose into modules.
-- **Classes**: ≤ 10 public methods. If more, extract a collaborator.
-
-## Consistency
-
-- Match the style of surrounding code
-- Follow existing patterns in the codebase before inventing new ones
-- When in doubt, check how similar functionality is implemented elsewhere
-- Only fix style violations in code you're actively modifying
-
-## Error Handling
-
-- Provide informative error messages with context (what failed, why, what to do)
-- Use guard clauses for early returns to reduce nesting
-- **Max nesting depth: 4 levels.** Flatten with early returns, helper functions, or inversion.
-- Fail fast: validate inputs at function boundaries
-- Catch specific exceptions; never bare `except:`
-- Reraise with context when wrapping errors
-- Language-specific details live in their respective style rules
-
-## Logging
-
-- Use the language's logging framework, not print statements
-- Log at appropriate levels: DEBUG for dev, INFO for flow, WARNING for recoverable, ERROR for failures
-- Include correlation IDs or context for traceability
-
-## Performance
-
-### Resource Management
-
-- Use context managers / RAII for resource lifecycle
-- Release large objects when no longer needed
-- Prefer lazy evaluation and generators for large datasets
-
-### Efficiency
-
-- Cache expensive computations when inputs are repeated
-- Avoid N+1 query patterns in database operations
-- Use appropriate data structures (sets for membership, dicts for lookup)
-
-## Documentation
-
-### Code as Documentation
-
-- Choose descriptive names that eliminate the need for comments
-- Document "why", not "what" — code shows what, comments explain intent
-- Keep comments current; outdated comments are worse than none
-
-### API Contracts
-
-- Document function signatures: parameters, return values, exceptions
-- Be explicit about nullability and optional parameters
-- Use type annotations as living documentation
-
-### External API Verification
-
-- Verify framework/library API usage against current, authoritative docs before writing code
-- Fetch version-specific docs proactively before coding — don't wait for the user to ask
-- Never assume an API exists, kept its name, or behaves the same across versions
-- Cite the source when a decision relies on external documentation
+When you deliberately stop short of the scalable version (a narrow happy path, a linear scan where a map would scale), leave a comment in the format `UPGRADE: <what to change> — <when or why it'd be worth it>`, for example `# UPGRADE: swap the linear scan for a set lookup if callers grow past ~100 items`. It records a conscious trade-off, so that minimal stays honest and reviewable, and the `followup-scoper` agent reads these markers; `TODO` and `FIXME` are for defects. The shortcut still does everything the task asked: a stub of requested behavior is not a shortcut.
 
 ## Surgical Changes
 
-- Don't "improve" adjacent code, comments, or formatting
-- Don't refactor things that aren't broken
-- Match existing style, even if you'd do it differently
-- If you notice unrelated dead code, mention it — don't delete it
-- Remove imports/variables/functions that YOUR changes made unused
-- Don't remove pre-existing dead code unless asked
-- Every changed line should trace directly to the user's request
+Every changed line traces to the task: the reviewer then reads only what the task needed, and an unrelated edit cannot break something nobody is testing.
 
-## Dependency Management
+- Do not improve, reformat or refactor adjacent code or comments. Match the existing style and patterns of the file even where you would choose differently, and look at how the codebase already does a similar thing before introducing a new way.
+- Remove the imports, variables and functions that your own change made unused. Dead code that was already there is mentioned in your report, not deleted.
+- A style violation is fixed only in the lines you are changing for the task.
 
-### Minimize
+## Limits
 
-- Don't add a library for something achievable in 10 lines
-- Evaluate maintenance status and community support before adopting
-- Prefer standard library solutions when adequate
+For code you write: a function stays within 50 lines (docstring and comments aside), nesting within 4 levels, a class within 10 public methods, and a file within 800 lines or the project's own line cap when it has one. Past these a reader can no longer hold the unit in mind, so split what you are adding (early returns, a helper, a new module). A unit that is already over a limit is not split unless the task asks for it (Surgical Changes): a fix inside it is fine, a new block of logic goes in a helper or another file.
 
-### Isolate
+## Errors and comments
 
-- Avoid global state; pass dependencies explicitly
-- Use dependency injection for testability
-- Isolate third-party integrations behind abstractions
+- An error is handled or passed on with its cause, never swallowed, and its message says what failed, why, and what to do next: the person reading it usually has only that message.
+- A comment says why, not what the code already shows, and never describes the edit (`# fixed the bug`, `# as requested`). A comment your change makes false is updated or removed in the same change.
 
-## Tests Are Not Optional
+## Tests and docs follow the change
 
-**When you change behavior, a test covers it.** Do not wait for the user to ask. Extend an existing test before adding one (`pytest-conventions`, Test economy).
-
-- New behavior → a test for the happy path and the key edge cases
-- Modified behavior → update the test that covers it; add one only for what no test covers
-- Bug fix → extend the test that should have caught it; add a new test only if none covers the area
-- Removed behavior → remove its tests in the same change
-- The only exceptions: config files, documentation-only changes, simple renames with no behavior change
-
-## Documentation Follows Code
-
-**When tests pass, update documentation before moving on.** Do not defer to CLOSE.
-
-- New function/class/module → add docstrings (parameters, return, exceptions)
-- Changed behavior → update affected docstrings and any user-facing docs (README, API docs)
-- New CLI command/flag/config option → update usage docs
-- New stateful object with a lifecycle (state machine, context-manager owner, or
-  behavior split across modules) → document the **process**, not just per-function
-  docstrings: the states/phases, who drives each transition, and where its inputs
-  come from. Per-function docs alone leave the reader asking "is this field ever
-  populated?" or "who calls this?" — answer it once at the object/module level.
-- The only exceptions: pure refactors with no behavior change, internal-only helpers with self-documenting names
-- If unsure whether docs need updating, they do
-
-## Pre-Completion Checklist
-
-Before marking work as done, verify every changed/added file against:
-
-- [ ] Functions are small (≤ 50 lines)
-- [ ] Files are focused (≤ 800 lines)
-- [ ] No deep nesting (> 4 levels)
-- [ ] No hardcoded values (URLs, ports, credentials, magic numbers) — use constants or config
-- [ ] No unnecessary mutation — prefer immutable data and pure functions
-- [ ] No dead code introduced (unused imports, variables, functions)
-- [ ] Behavior changes are covered by a test (extended where one exists; not deferred)
+- A behavior change comes with a test without being asked: the failing test first, in its own `test:` commit (`agent-orchestration`). Extend the test that covers the area before adding one, and remove the tests of behavior you remove (`pytest-conventions`, Test economy). Exempt: configuration, documentation-only changes, and renames with no behavior change.
+- In the same change, not later, update what describes the changed behavior: docstrings, the README and usage text, the help of a new command, flag or option. A new public function, class or module documents its contract (parameters, return value, errors raised); a private helper with a clear name and a pure refactor need nothing. Documentation that was already stale for another reason is mentioned in your report, not fixed here (Surgical Changes).
+- A new stateful object with a lifecycle (a state machine, the owner of a context manager, behavior split across modules) documents the process once at object or module level: the states or phases, who drives each transition, and where its inputs come from. Per-function docstrings alone leave the reader asking who calls this and whether a field is ever set.

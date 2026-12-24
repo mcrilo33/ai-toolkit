@@ -4,9 +4,6 @@ description: "Review code changes for correctness, quality, and security as a sk
 model: claude-opus-5-6
 effort: high
 disallowedTools: Edit, Write, NotebookEdit
-skills:
-  - verification-loop
-  - security-review
 ---
 # Code Review: Skeptical Reader
 

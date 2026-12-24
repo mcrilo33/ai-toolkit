@@ -1,17 +1,11 @@
 ---
-description: "Test file layout, naming, AAA structure, fixtures, parametrize, mocking, and assertions"
+description: "Test economy (when a test earns its place), test layout and names, assertions, mocking, async tests and the integration marker"
 paths:
   - '**/test_*.py'
   - '**/tests/**/*.py'
   - '**/conftest.py'
 ---
 # Pytest Conventions
-
-## Principles
-
-- Cover edge cases and boundary conditions, not just happy paths
-- Test failure modes explicitly — verify that errors are raised, messages are correct, and state is unchanged
-- Keep tests isolated; mock external dependencies at the boundary, not internals
 
 ## Test economy
 
@@ -26,151 +20,12 @@ A test earns its place only if it can fail for a reason that matters. Apply thes
 
 A plan's test strategy lists the tests extended, the tests new, and the net change in test count.
 
-## File Layout
+## Conventions
 
-```
-tests/
-├── conftest.py              # Project-wide fixtures
-├── unit/
-│   ├── conftest.py          # Unit-specific fixtures
-│   └── test_{module}.py     # Mirror source module names
-└── integration/
-    ├── conftest.py
-    └── test_{feature}.py
-```
-
-- Test file names: `test_{module}.py` — always prefixed with `test_`
-- Mirror the source tree: `src/services/auth.py` → `tests/unit/test_auth.py`
-- One test file per source module; extend it before creating another, and split only a file past the size limit
-
-## Naming
-
-- Functions: `test_{method}_{scenario}` — e.g., `test_parse_handles_empty_string`
-- Classes: `TestClassName` — group tests for a single class or function
-- No numeric suffixes (`test_1`, `test_2`); names describe behavior
-
-## Structure (Arrange-Act-Assert)
-
-```python
-def test_transfer_debits_source_account():
-    source = Account(balance=100)
-    target = Account(balance=0)
-
-    transfer(source, target, amount=30)
-
-    assert source.balance == 70
-    assert target.balance == 30
-```
-
-- One behavior per test (multiple `assert` on the same result is fine)
-- Keep tests independent — no test should depend on another's side effects
-- No logic in tests (no `if`, `for`, `try`); if needed, parametrize instead
-
-## Fixtures
-
-- Define reusable setup in `conftest.py` at the appropriate scope
-- Use the narrowest scope possible: `function` (default) > `class` > `module` > `session`
-- Prefer factory fixtures over complex object fixtures
-- Use `yield` fixtures for setup/teardown
-
-```python
-@pytest.fixture
-def db_session():
-    session = create_session()
-    yield session
-    session.rollback()
-    session.close()
-
-@pytest.fixture
-def make_user():
-    def _make(name: str = "test", **kwargs) -> User:
-        return User(name=name, email=f"{name}@test.com", **kwargs)
-    return _make
-```
-
-- Don't use fixtures for trivial data — inline simple values in the test
-- Name fixtures after what they *provide*, not what they *do*: `db_session` not `setup_database`
-
-## Parametrize
-
-Use `@pytest.mark.parametrize` when the same logic is tested with different inputs:
-
-```python
-@pytest.mark.parametrize("raw,expected", [
-    ("hello", "Hello"),
-    ("HELLO", "Hello"),
-    ("", ""),
-])
-def test_capitalize_normalizes_case(raw, expected):
-    assert capitalize(raw) == expected
-```
-
-- Use `pytest.param(..., id="description")` for complex cases to get readable output
-- Keep parameter lists short (<10 cases); for larger sets, consider a separate data file
-
-## Assertions
-
-- Use plain `assert` — not `self.assertEqual`, `self.assertTrue`, etc.
-- Use `pytest.raises` for expected exceptions, with `match` for message validation
-- Use `pytest.approx` for float comparisons
-- Avoid asserting on internal state; assert on observable behavior
-
-```python
-with pytest.raises(ValueError, match="cannot be negative"):
-    withdraw(account, amount=-10)
-
-assert calculate_tax(100.0) == pytest.approx(7.25, abs=0.01)
-```
-
-## Mocking
-
-- Mock at the boundary — mock external dependencies, not internal functions
-- Patch where the object is *used*, not where it's *defined*
-- Prefer dependency injection over patching when possible
-- Use `autospec=True` to catch signature mismatches
-
-```python
-@patch("myapp.services.payment_gateway.charge", autospec=True)
-def test_checkout_charges_correct_amount(mock_charge):
-    mock_charge.return_value = Receipt(status="ok")
-
-    checkout(cart, payment_method="card")
-
-    mock_charge.assert_called_once_with(amount=cart.total, method="card")
-```
-
-## Async Tests
-
-- Use `@pytest.mark.asyncio` (requires `pytest-asyncio`)
-- Set `asyncio_mode = "auto"` in `pyproject.toml` to avoid per-test markers
-
-```python
-async def test_fetch_returns_data(http_client):
-    result = await http_client.get("/api/data")
-    assert result.status == 200
-```
-
-## Markers
-
-- No `slow` marker: see Test economy, principle 6
-- `@pytest.mark.integration` — tests crossing a real local boundary (filesystem, subprocess, database); they run in the default suite and never use the network
-- Register custom markers in `pyproject.toml` to avoid warnings
-
-```toml
-[tool.pytest.ini_options]
-markers = [
-    "integration: marks integration tests",
-]
-```
-
-## Anti-Patterns
-
-| Avoid | Prefer |
-|-------|--------|
-| `unittest.TestCase` subclasses | Plain functions + `pytest` fixtures |
-| `self.assertEqual(a, b)` | `assert a == b` |
-| Test-order dependencies | Independent tests |
-| Mocking everything | Mock only external boundaries |
-| Giant fixture chains | Factory fixtures or inline setup |
-| `assert result` (truthy check) | `assert result == expected_value` |
-| Catching exceptions to assert | `pytest.raises(ExcType)` |
+- Follow the project's existing test layout. One test file per source module, named `test_<module>.py`: extend it before creating another, and a second file for the same module is justified only when the first is past the file limit (`code-quality`).
+- Name a test `test_<unit>_<scenario>` so that the name states the behavior (`test_parse_handles_empty_string`), never a number. One behavior per test; several `assert` on the same result are fine.
+- Test the failure modes that matter as well as the happy path (the error raised, its message, state left unchanged), each as a case at the lowest level that proves it.
+- Assert the observable result against an exact expectation (`assert result == expected`, `pytest.raises(..., match=...)`, `pytest.approx` for floats), not truthiness and not internal state: a loose assertion stays green when the behavior breaks.
+- Mock only what crosses the boundary of the code under test (network, clock, external service), with `autospec=True` so that a changed signature fails the test. A test that mocks the code's own functions passes whatever that code does.
+- Async tests are plain `async def test_...` functions. Use the `asyncio_mode` the project's `pyproject.toml` already sets; when you configure `pytest-asyncio` yourself, set `asyncio_mode = "auto"` so that no test needs a marker.
+- `@pytest.mark.integration` marks a test that crosses a real local boundary (filesystem, subprocess, database). Such tests run in the default suite and never use the network.
