@@ -15,7 +15,7 @@ AGENT_AT = {"checkout": "shared/agents/code-review.md", "synced": ".claude/agent
 RULE_AT = {"checkout": "shared/rules/on-demand/afk-answering.md", "synced": ".ai-toolkit/rules/afk-answering.md"}
 ALWAYS = ("guidelines", "security", "scientific-integrity")   # the rules given in full on every diff
 PATHED = {"code-quality": ["**/*.{py,ts,tsx,js,jsx,go,rs,java,sh}"], "python-style": ["**/*.py"], "pytest-conventions": ["**/test_*.py", "**/tests/**/*.py", "**/conftest.py"],
-          "markdown-style": ["**/*.md"], "mermaid-conventions": ["**/*.md"], "github-actions": [".github/workflows/*.yml", ".github/workflows/*.yaml"], "gitignore-template": ["**/.gitignore"],
+          "markdown-style": ["**/*.md"], "github-actions": [".github/workflows/*.yml", ".github/workflows/*.yaml"], "gitignore-template": ["**/.gitignore"],
           "operational-gotchas": ["**"], "agent-orchestration": []}   # the rules given in full when a changed file matches; the last two are process rules, inventory only
 RULES = (*ALWAYS, *PATHED)   # every rule file of the flat coordinator-side dir
 RULE_PATH = {"checkout": lambda n: f"shared/rules/{n}.md", "synced": lambda n: f".claude/rules/ai-toolkit/{n}.md", "dir": lambda n: f"{n}.md"}
@@ -406,7 +406,7 @@ def review_head(R, files, rules):   # review a commit adding <files>: the part o
 
 
 @pytest.mark.parametrize("files, given", [
-    (["docs/a.md"], {"markdown-style", "mermaid-conventions"}),
+    (["docs/a.md"], {"markdown-style"}),
     ([".github/workflows/ci.yml"], {"github-actions"}),
     (["tests/test_x.py"], {"pytest-conventions", "python-style", "code-quality"}),
     (["pkg/x.py", ".gitignore"], {"python-style", "code-quality", "gitignore-template"}),

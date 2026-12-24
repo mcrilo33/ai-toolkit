@@ -30,7 +30,9 @@ DELETED = re.compile(r"spoke-ready|review-stamp|approve_review|tmux|\bgate/|\.re
 LINE_CAPS = {"skills/solo-cycle/SKILL.md": 120, "skills/coordinate/SKILL.md": 130, "skills/hub/SKILL.md": 60,
              "skills/land/SKILL.md": 30, "skills/start-task/SKILL.md": 60,
              "rules/on-demand/workflow.md": 100, "rules/on-demand/planning-hub.md": 50,
-             "rules/on-demand/afk-answering.md": 120, "agents/code-review.md": 110}
+             "rules/on-demand/afk-answering.md": 120, "agents/code-review.md": 110,
+             "rules/guidelines.md": 50, "rules/code-quality.md": 45, "rules/python-style.md": 20,
+             "rules/pytest-conventions.md": 35, "rules/markdown-style.md": 15}
 VERDICT_KEYS = ("verdict", "blockers", "warnings", "tdd_followed", "tests_weakened", "summary", "text", "rule")
 
 
@@ -164,10 +166,13 @@ def test_ci_checks_job_is_capped_to_keep_suite_duration_visible():
     assert 0 < timeout <= CHECKS_TIMEOUT_CAP
 
 
-def test_guidelines_ask_every_human_decision_in_a_card_and_route_workers_to_orchestration_ask():
+def test_the_rules_keep_the_question_routing_and_the_names_other_files_point_to():
     body = (SHARED / "rules" / "guidelines.md").read_text()
     assert all(s in body for s in ("AskUserQuestion", "(Recommended)", "orca orchestration ask"))
     assert "2\u20135 items" not in body
+    anchors = {"guidelines": ["## Project Goal"], "pytest-conventions": ["## Test economy"],
+               "code-quality": ["## Surgical Changes", "UPGRADE: <what to change>"]}
+    assert not [(r, a) for r, names in anchors.items() for a in names if a not in (SHARED / "rules" / f"{r}.md").read_text()]
 
 
 def test_the_launcher_excludes_exactly_the_cycle_only_rules_from_a_feature_session():
