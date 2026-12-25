@@ -22,7 +22,7 @@ def key(name, a1="", a2=""):   # the stub's reply key for `name a1 a2`
     return name + "." + re.sub(r"[^A-Za-z0-9_]", "_", f"{a1}_{a2}")
 
 
-def msg(kind, mid="msg_1", **payload):
+def msg(kind, mid="msg_1", /, **payload):   # positional-only: a payload has its own "kind" key (#610)
     return {"id": mid, "type": kind, "body": "the body", "payload": json.dumps({"taskId": "task_ctx_1", "dispatchId": "ctx_1", **payload})}
 
 
@@ -450,7 +450,7 @@ def test_a_pending_human_question_does_not_stop_dispatch_or_land(C):
     assert ["5"] in C.stubs.calls("dispatch.sh") and C.stubs.calls("land.sh") == [["--review", "1"]]
 
 
-@pytest.mark.parametrize("kind, extra, link", [("worker_done", {"outcome": "failed"}, "ok"), ("escalation", {}, "ok"), ("escalation", {"stopReason": "exited"}, "ok"),
+@pytest.mark.parametrize("kind, extra, link", [("worker_done", {"outcome": "failed"}, "ok"), ("escalation", {}, "ok"), ("escalation", {"stopReason": "exited"}, "ok"), ("escalation", {"kind": "stopped"}, "ok"),
                                               ("worker_done", {"outcome": "succeeded"}, "relinked"), ("worker_done", {"outcome": "succeeded"}, "dup"),
                                               ("worker_done", {"outcome": "succeeded"}, "norecord")])   # a done worker is never landed under a moved link or none recorded
 def test_a_failed_or_escalating_worker_blocks_the_issue(C, kind, extra, link):
@@ -497,22 +497,27 @@ def test_an_orca_approval_closed_escalation_after_its_permission_request_neither
     assert (arg(rep, "--id"), arg(rep, "--body")) == ("msg_p", "allow") and not C.spooled("msg_p")
 
 
-@pytest.mark.parametrize("reason, line", [("needs-input", "worker ctx_1 is at a prompt (needs-input)"), ("finished", "worker ctx_1 ended a turn without worker_done (finished)"),
-                                         ("background-wait", "worker ctx_1 waits on its background task")])   # a finished turn is a worker idle between turns: the sweep owns it (#553); so is one waiting on its own background task (#555)
-def test_a_needs_input_finished_or_background_wait_escalation_alone_is_logged_and_blocks_nothing_at_once(C, reason, line, tmp_path):
-    C.mail([{**msg("escalation", "msg_stop", stopReason=reason), "body": USAGE}])   # the stop reason decides first: a usage-limit text in the body moves nothing
+HELD_MAIL = {"kind": "held", "reason": "Queued.", "unreadCount": 1, "latestMessageId": "msg_q"}   # #610: Orca could not type a message in yet; no stopReason
+
+
+@pytest.mark.parametrize("payload, line", [({"stopReason": "needs-input"}, "worker ctx_1 is at a prompt (needs-input)"), ({"stopReason": "finished"}, "worker ctx_1 ended a turn without worker_done (finished)"),
+                                          ({"stopReason": "background-wait"}, "worker ctx_1 waits on its background task"),   # a finished turn is a worker idle between turns: the sweep owns it (#553); so is one waiting on its own background task (#555)
+                                          (HELD_MAIL, "worker ctx_1 has mail Orca has not typed in yet (held)")], ids=["needs-input", "finished", "background-wait", "held-mail"])
+def test_an_escalation_that_is_no_failure_is_logged_and_blocks_nothing_at_once(C, payload, line, tmp_path):
+    C.mail([{**msg("escalation", "msg_stop", **payload), "body": USAGE}])   # the payload decides first: a usage-limit text in the body moves nothing
     r = C.go(**ACCOUNTS)
-    assert r.returncode == 0 and left_alive(C) and f"#1: {line}" in r.stdout and not C.calls("gh issue comment")
+    assert r.returncode == 0 and left_alive(C) and f"#1: {line}" in r.stdout and not C.calls("gh issue comment") and C.calls("orca orchestration check ack")
     assert not relaunches(C) and not (tmp_path / "state/run_t/exhausted").exists()
 
 
-@pytest.mark.parametrize("held", [True, False])   # the loop handed the plan over (exit 3), or answer.sh approved it: the #488 sequence
-def test_a_finished_escalation_batched_with_a_plan_the_loop_held_or_approved_blocks_and_abandons_nothing(C, held):
+@pytest.mark.parametrize("held, payload, shown", [(True, {"stopReason": "finished"}, "(finished)"), (False, {"stopReason": "finished"}, "(finished)"),   # the loop handed the plan over (exit 3), or answer.sh approved it: the #488 sequence
+                                                 (True, HELD_MAIL, "(held)")], ids=["held", "approved", "held-then-mail-held"])   # #608: the held mail is the loop's own "queued for the human" status
+def test_a_non_failure_escalation_batched_with_a_plan_the_loop_held_or_approved_blocks_and_abandons_nothing(C, held, payload, shown):
     C.stubs.reply("orca.orchestration_inbox", json.dumps({"result": {"messages": [{**msg("question", "msg_q", question="PLAN: do X?"), "run_id": "run_t", "thread_id": "msg_q"}]}}))
     C.stubs.reply("answer.sh", WHY + "\n" if held else "approve\n", rc=3 if held else 0)
-    C.mail([msg("question", "msg_q", question="PLAN: do X?"), msg("escalation", "msg_stop", stopReason="finished")])
+    C.mail([msg("question", "msg_q", question="PLAN: do X?"), msg("escalation", "msg_stop", **payload)])
     r = C.go("--answer", "attended")
-    assert r.returncode == 0 and "(finished)" in r.stdout and C.calls("orca orchestration check ack")
+    assert r.returncode == 0 and shown in r.stdout and C.calls("orca orchestration check ack")
     assert not C.calls("gh issue edit") and not any(k in C.kinds() for k in ("orca orchestration worker-stop", "orca orchestration worker-abandon", "orca orchestration worker-release"))
     sent = C.calls("orca orchestration send")
     if not held:
