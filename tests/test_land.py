@@ -356,22 +356,23 @@ def reruns(L):
 
 @pytest.mark.parametrize("source", ["listing", "check-runs", "dispatch"])
 def test_a_job_that_got_no_runner_is_rerun_once_and_the_green_rerun_lands(L, D, source):
-    """The listing keeps showing attempt 1 after the rerun: that is not a second result, and the new attempt gets its own CI_TRIES."""
+    """The listing keeps showing attempt 1 after the rerun: that is not a second result, even when a jobs read fails then, and the new attempt gets its own CI_TRIES."""
     red_check = {"status": "completed", "conclusion": "cancelled", "details_url": "https://github.com/o/r/actions/runs/12/job/2"}
     if source == "check-runs":
         L.stubs.reply("gh.run_list", "[]")
-        for n in range(1, 5):
+        for n in range(1, 6):
             check_runs(L, [red_check], n=n)
         check_runs(L, [{**red_check, "conclusion": "success"}])
     else:
-        for n in range(1, 7 if source == "dispatch" else 5):   # dispatch: its first two looks come before the run exists
+        for n in range(1, 8 if source == "dispatch" else 6):   # dispatch: its first two looks come before the run exists
             L.stubs.reply("gh.run_list", RED_12, n=n)
     jobs(L, (1, "completed", "success"), CANCELLED, n=1)
     jobs(L, (1, "completed", "success"), CANCELLED, n=2)   # still the old attempt
-    jobs(L, (3, "queued", None), attempt=2, n=3)
+    jobs(L, rc=1, n=3)   # no new result was seen: still not a red CI
+    jobs(L, (3, "queued", None), attempt=2, n=4)
     jobs(L, (3, "completed", "success"), attempt=2)   # done, the listing not yet
     annotate(L, 2)
-    r = D.go(CI_TRIES=4, BY_COMMIT="[]") if source == "dispatch" else L.go("9", CI_TRIES=4)
+    r = D.go(CI_TRIES=5, BY_COMMIT="[]") if source == "dispatch" else L.go("9", CI_TRIES=5)
     assert r.returncode == 0, r.stderr
     assert main_sha(L) == L.tip and reruns(L) == [["run", "rerun", "12", "--failed"]]
     assert D.dispatches() == ([DISPATCH] if source == "dispatch" else [])
@@ -394,13 +395,16 @@ def test_a_job_that_never_gets_a_runner_exits_4_with_its_own_last_line_after_a_b
     no_side_effects(L, before)
 
 
-@pytest.mark.parametrize("case", ["cancelled-by-hand", "beside-a-real-failure", "jobs-read-fails", "jobs-page-truncated", "annotations-read-fails", "check-without-a-run-id"])
+@pytest.mark.parametrize("case", ["cancelled-by-hand", "beside-a-real-failure", "jobs-read-fails", "jobs-page-truncated", "annotations-read-fails", "check-without-a-run-id", "another-run-with-a-real-failure"])
 def test_a_red_ci_that_is_not_proven_to_be_only_missing_runners_stays_red_with_no_rerun(L, case):
     L.stubs.reply("gh.run_list", RED_12)
     rows = [CANCELLED, (3, "completed", "failure")] if case == "beside-a-real-failure" else [CANCELLED]
     jobs(L, *rows, rc=int(case == "jobs-read-fails"), total=101 if case == "jobs-page-truncated" else None)
     annotate(L, 2, "The run was canceled by @someone." if case == "cancelled-by-hand" else NO_RUNNER, rc=int(case == "annotations-read-fails"))
     annotate(L, 3, "Process completed with exit code 1.")
+    if case == "another-run-with-a-real-failure":
+        L.stubs.reply("gh.run_list", json.dumps([*json.loads(RED_12), {"databaseId": 13, "status": "completed", "conclusion": "failure"}]))
+        api(L, "actions/runs/13/jobs?per_page=100", json.dumps({"total_count": 1, "jobs": [{"id": 3, "status": "completed", "conclusion": "failure", "run_attempt": 1}]}))
     if case == "check-without-a-run-id":
         L.stubs.reply("gh.run_list", "[]")
         check_runs(L, [{"status": "completed", "conclusion": "cancelled", "details_url": "https://github.com/o/r/actions/runs/12/job/2"},
