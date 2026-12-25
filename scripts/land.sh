@@ -31,7 +31,7 @@
 # A red gate (exit 4) first prints a digest on stdout, `CI_FAILURE: ` lines (the failed job / step, the pytest FAILED / ERROR ids, the last 40 lines; 4000 bytes at most, from `gh run view --log-failed`
 # once per red run, or from the CHECK_CMD output): the coordinator puts it in the worker's address. A log that cannot be fetched adds nothing.
 # A CI result whose every job that is not green, in every red run, carries GitHub's annotation that no hosted runner acquired it is no verdict on the code (#609): `gh run rerun <id> --failed` and wait again on the same tip,
-# at most 2 reruns per tip, each with its own CI_TRIES. Then, or when the rerun fails, exit 4 with `CI got no runner for <sha>` as the last line. Anything not proven stays `CI is red`.
+# at most 2 reruns per tip, each with its own CI_TRIES. Then, or when the rerun fails, exit 4 with `CI got no runner for <sha>` as the last line. Anything not proven stays `CI is red`, except a jobs read that fails just after a rerun: no new result was seen, so it is polled again.
 # Exit: 0 landed, 1 error, 2 refused (precondition), 3 review not approved, 4 gate red/timeout/no runner, 5 merge conflict (the merge-back of MAIN_BRANCH included: by hand, then --merged again),
 #       6 landed but a cleanup step failed, a failed refresh of the installed copies included (main is already pushed; finish by hand,
 #         --cleanup-only retries the refresh too), 7 landed, awaiting the merge into MAIN_BRANCH (the PR url is the `PR:` line).
