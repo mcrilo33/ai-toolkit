@@ -30,7 +30,9 @@
 # environment), then remove the branch and worktree (pr) or merge origin/MAIN_BRANCH back into BASE_BRANCH and push it (integration: a squash merge leaves the base diverged).
 # A red gate (exit 4) first prints a digest on stdout, `CI_FAILURE: ` lines (the failed job / step, the pytest FAILED / ERROR ids, the last 40 lines; 4000 bytes at most, from `gh run view --log-failed`
 # once per red run, or from the CHECK_CMD output): the coordinator puts it in the worker's address. A log that cannot be fetched adds nothing.
-# Exit: 0 landed, 1 error, 2 refused (precondition), 3 review not approved, 4 gate red/timeout, 5 merge conflict (the merge-back of MAIN_BRANCH included: by hand, then --merged again),
+# A CI result whose every job that is not green, in every red run, carries GitHub's annotation that no hosted runner acquired it is no verdict on the code (#609): `gh run rerun <id> --failed` and wait again on the same tip,
+# at most 2 reruns per tip, each with its own CI_TRIES. Then, or when the rerun fails, exit 4 with `CI got no runner for <sha>` as the last line. Anything not proven stays `CI is red`.
+# Exit: 0 landed, 1 error, 2 refused (precondition), 3 review not approved, 4 gate red/timeout/no runner, 5 merge conflict (the merge-back of MAIN_BRANCH included: by hand, then --merged again),
 #       6 landed but a cleanup step failed, a failed refresh of the installed copies included (main is already pushed; finish by hand,
 #         --cleanup-only retries the refresh too), 7 landed, awaiting the merge into MAIN_BRANCH (the PR url is the `PR:` line).
 set -euo pipefail
@@ -163,6 +165,7 @@ else [ "$(git rev-parse -q --verify "refs/remotes/origin/$branch" || true)" = "$
 
 # --- review (WP2 hook point), then the merge-and-gate loop
 ci_state=""; ci_red=""; ci_own="[]"; ci_empty=0   # the last two: CI_DISPATCH's (ci_empty is reset by gate for each tip)
+ci_again=""; ci_reran=""   # "<run id>:<attempt>" words: the red runs that got no runner, and the ones already rerun on this tip
 ci_no_start() {   # <the gh command that failed> <its output>
   bail 4 "cannot start CI: '$1' failed (the workflow needs an on.workflow_dispatch trigger, and its file must also be on the default branch): ${2//$'\n'/ }"
 }
@@ -178,7 +181,31 @@ ci_find_own() {   # CI_DISPATCH (a CI that runs on workflow_dispatch): ci_own = 
   err="$(gh workflow run "$CI_DISPATCH" --ref "$branch" 2>&1)" || ci_no_start "gh workflow run $CI_DISPATCH --ref $branch" "$err"
   return 1
 }
-ci_poll() {   # 0 once the runs for $1 have settled (ci_state = green|red), 1 while none exist yet or any is still running; ci_red = the ids of the completed runs that are not green
+ci_no_runner() {   # <run id>: prints its attempt when every job of it that is not green got no runner; 1 = anything else, a failed read included; 2 = it was rerun and the new attempt has no result yet
+  local o p job attempt running bad was=""
+  o="$(gh api "repos/{owner}/{repo}/actions/runs/$1/jobs?per_page=100" 2> /dev/null | jq -er 'select(.total_count == (.jobs | length)) | .jobs
+    | "\(map(.run_attempt) | max // 0) \(map(select(.status != "completed")) | length) \(map(select(.conclusion | IN("success", "skipped", "neutral") | not) | .id) | join(" "))"' 2> /dev/null)" || return 1
+  read -r attempt running bad <<< "$o"
+  for p in $ci_reran; do [ "${p%:*}" != "$1" ] || was="${p#*:}"; done
+  if [ -n "$was" ] && { [ "$attempt" -le "$was" ] || [ "$running" != 0 ] || [ -z "$bad" ]; }; then return 2; fi   # the listing still shows the old attempt
+  [ "$running" = 0 ] && [ -n "$bad" ] || return 1
+  for job in $bad; do   # the annotation is the proof: a job cancelled while queued has no runner and no step either
+    gh api "repos/{owner}/{repo}/check-runs/$job/annotations" 2> /dev/null | jq -e 'any(.[]; .message | contains("was not acquired by Runner of type hosted"))' > /dev/null 2>&1 || return 1
+  done
+  printf '%s' "$attempt"
+}
+ci_judge() {   # every red run has an id: ci_state = no_runner (ci_again names them) or red; 1 = a rerun's result is still to come
+  local id attempt rc
+  ci_state=red; ci_again=""
+  for id in $ci_red; do
+    rc=0; attempt="$(ci_no_runner "$id")" || rc=$?
+    [ "$rc" != 2 ] || return 1
+    [ "$rc" = 0 ] || return 0
+    ci_again="$ci_again $id:$attempt"
+  done
+  ci_state=no_runner
+}
+ci_poll() {   # 0 once the runs for $1 have settled (ci_state = green|red|no_runner), 1 while none exist yet, any is still running or a rerun has no result yet; ci_red = the ids of the completed runs that are not green
   local o runs
   [ -z "${CI_DISPATCH:-}" ] || ci_find_own "$1" || return 1
   runs="$(gh run list --commit "$1" --json databaseId,status,conclusion,url)" || runs="[]"
@@ -187,10 +214,21 @@ ci_poll() {   # 0 once the runs for $1 have settled (ci_state = green|red), 1 wh
   o="$(jq -r --argjson own "$ci_own" '
     def ok: .conclusion == "success" or .conclusion == "skipped" or .conclusion == "neutral";
     . + $own |
-    (if length == 0 or any(.[]; .status != "completed") then "pending" elif all(.[]; ok) then "green" else "red" end),
+    (if length == 0 or any(.[]; .status != "completed") then "pending" elif all(.[]; ok) then "green"
+     elif any(.[]; (ok | not) and .databaseId == null) then "red" else "judge" end),
     ([.[] | select(.status == "completed" and (ok | not)) | .databaseId | select(. != null) | tostring] | unique[])' <<< "$runs")" || o=pending
   ci_state="${o%%$'\n'*}"; ci_red="${o#"$ci_state"}"
+  [ "$ci_state" != judge ] || ci_judge || return 1
   [ "$ci_state" != pending ]
+}
+ci_rerun() {   # <sha> <reruns so far>: rerun the failed jobs of the runs in ci_again, or exit 4 with the no-runner line
+  local p out
+  [ "$2" -lt 2 ] || bail 4 "CI got no runner for $1 ($2 reruns)"
+  warn "no runner for a CI job of $1: rerun $(($2 + 1)) of 2"
+  for p in $ci_again; do
+    out="$(gh run rerun "${p%:*}" --failed 2>&1)" || bail 4 "CI got no runner for $1 ($2 reruns): gh run rerun ${p%:*} failed: ${out//$'\n'/ }"
+  done
+  ci_reran="$ci_again"
 }
 digest_bytes=4000
 ci_digest() {   # stdin: a failed step's log (job TAB step TAB timestamp message; pass `rows`) or plain check output; prints CI_FAILURE: lines: the failed job / step, the pytest FAILED / ERROR ids, the last 40 lines
@@ -210,13 +248,17 @@ ci_failure() {   # the digest of each red run, on stdout ahead of the refusal li
   { for id in $ci_red; do log="$(gh run view "$id" --log-failed 2> /dev/null)" && ci_digest rows <<< "$log"; done; } | ci_cap || true
 }
 gate() {   # $1 = the exact sha under test
-  local o rc=0
+  local o rc=0 r=0
   if [ "$local_gate" = 1 ]; then
     o="$( (cd "$wt" && bash -c "$CHECK_CMD" 2>&1) | tee /dev/stderr)" || rc=$?   # live on stderr, and kept for the digest
     [ "$rc" = 0 ] || { printf '%s\n' "$o" | ci_digest | ci_cap || true; bail 4 "local gate ($CHECK_CMD) failed on $1"; }
   else
-    ci_empty=0
-    wait_until "${CI_TRIES:-120}" "${AI_TOOLKIT_POLL:-15}" ci_poll "$1" || bail 4 "CI for $1 timed out"
+    ci_empty=0; ci_reran=""
+    while :; do
+      wait_until "${CI_TRIES:-120}" "${AI_TOOLKIT_POLL:-15}" ci_poll "$1" || bail 4 "CI for $1 timed out"
+      [ "$ci_state" = no_runner ] || break
+      ci_rerun "$1" "$r"; r=$((r + 1))
+    done
     [ "$ci_state" = green ] || { ci_failure; bail 4 "CI is red for $1"; }
   fi
 }

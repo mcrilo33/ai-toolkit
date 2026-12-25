@@ -555,7 +555,7 @@ on_done() {
        if [ -n "$bl" ]; then redispatch 2 "address: the independent review requested changes. Fix each blocker test-first, push, then send worker_done again. Blockers: $bl" "review still rejects after 2 rounds"
        else block "the independent review gave no usable verdict"; fi ;;
     4 | 5) case "$last" in
-        *"timed out"* | *"keeps moving"*) block "$last" ;;
+        *"timed out"* | *"keeps moving"* | *"got no runner"*) block "$last" ;;
         *) bl="$(sed -n 's/^CI_FAILURE: //p' <<< "$out" | awk '{ printf "%s%s", (NR > 1 ? " | " : ""), $0 }')"   # land.sh's bounded digest of the red CI: the failed job and step, the test ids, the last lines
            redispatch 1 "address: the land was refused ($last). Fix it on your branch (merge origin/$BASE_BRANCH and resolve conflicts, or fix the failing checks), push, then send worker_done again.${bl:+ CI failure: $bl}" "$last" ;;
       esac ;;
