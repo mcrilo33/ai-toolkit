@@ -181,12 +181,12 @@ ci_find_own() {   # CI_DISPATCH (a CI that runs on workflow_dispatch): ci_own = 
   err="$(gh workflow run "$CI_DISPATCH" --ref "$branch" 2>&1)" || ci_no_start "gh workflow run $CI_DISPATCH --ref $branch" "$err"
   return 1
 }
-ci_no_runner() {   # <run id>: prints its attempt when every job of it that is not green got no runner; 1 = anything else, a failed read included; 2 = it was rerun and the new attempt has no result yet
+ci_no_runner() {   # <run id>: prints its attempt when every job of it that is not green got no runner; 1 = anything else, a failed read included; 2 = it was rerun and no result of the new attempt is seen yet
   local o p job attempt running bad was=""
-  o="$(gh api "repos/{owner}/{repo}/actions/runs/$1/jobs?per_page=100" 2> /dev/null | jq -er 'select(.total_count == (.jobs | length)) | .jobs
-    | "\(map(.run_attempt) | max // 0) \(map(select(.status != "completed")) | length) \(map(select(.conclusion | IN("success", "skipped", "neutral") | not) | .id) | join(" "))"' 2> /dev/null)" || return 1
-  read -r attempt running bad <<< "$o"
   for p in $ci_reran; do [ "${p%:*}" != "$1" ] || was="${p#*:}"; done
+  o="$(gh api "repos/{owner}/{repo}/actions/runs/$1/jobs?per_page=100" 2> /dev/null | jq -er 'select(.total_count == (.jobs | length)) | .jobs
+    | "\(map(.run_attempt) | max // 0) \(map(select(.status != "completed")) | length) \(map(select(.conclusion | IN("success", "skipped", "neutral") | not) | .id) | join(" "))"' 2> /dev/null)" || { [ -z "$was" ] || return 2; return 1; }
+  read -r attempt running bad <<< "$o"
   if [ -n "$was" ] && { [ "$attempt" -le "$was" ] || [ "$running" != 0 ] || [ -z "$bad" ]; }; then return 2; fi   # the listing still shows the old attempt
   [ "$running" = 0 ] && [ -n "$bad" ] || return 1
   for job in $bad; do   # the annotation is the proof: a job cancelled while queued has no runner and no step either
