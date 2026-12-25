@@ -606,6 +606,7 @@ def test_a_rejected_land_re_dispatches_the_reason_to_the_same_worker_a_bounded_n
 
 
 @pytest.mark.parametrize("rc, out", [(3, "no verdict\n"), (4, "land.sh: CI for abc timed out\n"), (4, "land.sh: main keeps moving; land again\n"),
+                                     (4, "land.sh: CI got no runner for abc (2 reruns)\n"),
                                      (2, "land.sh: refused: the spoke worktree is dirty\n")])   # any other exit code takes the same default branch
 def test_a_land_that_the_worker_cannot_fix_blocks_at_once(C, rc, out):
     C.stubs.reply("land.sh", f"{W}x\n{out}", rc=rc)
