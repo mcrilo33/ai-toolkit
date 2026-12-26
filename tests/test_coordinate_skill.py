@@ -241,8 +241,8 @@ def test_a_finished_land_human_round_is_presented_as_two_levels_with_a_three_opt
     ("skills/solo-cycle/SKILL.md", ["without an `ask`", "its `--max-usd` guards", "at each milestone", "projected total", "cheaper way", "cached replay"]),
     ("skills/start-task/SKILL.md", ["cheapest equivalent path", "never add \"stop and ask\"", "needs no ceiling line"]),
     ("skills/coordinate/SKILL.md", ["no card for a spend-only decision", "carries no \"stop and ask\""]),
-    ("agents/bug-scoper.md", ["grep -m1 '^UPSTREAM_REPO='", "grep -m1 '^DISPATCH_LABEL='", "never `Read` or `cat`"]),
-    ("agents/followup-scoper.md", ["grep -m1 '^UPSTREAM_REPO='", "grep -m1 '^DISPATCH_LABEL='", "never `Read` or `cat`"]),
+    ("agents/bug-scoper.md", ["grep -m1 '^UPSTREAM_REPO='", "grep -m1 '^DISPATCH_LABEL='", "never `Read` or `cat`", "\"a host project\"", "title, body and any comment", "no organisation, repository, branch name, ticket, person or log excerpt", "paths, commands and messages stay"]),
+    ("agents/followup-scoper.md", ["grep -m1 '^UPSTREAM_REPO='", "grep -m1 '^DISPATCH_LABEL='", "never `Read` or `cat`", "\"a host project\"", "title, body and any comment", "no organisation, repository, branch name, ticket, person or log excerpt", "paths, commands and messages stay"]),
     ("rules/on-demand/afk-answering.md", ["the human is away", "worker_done --outcome failed", "provider-account action", "whatever its priced total"]),
 ])
 def test_the_land_human_footer_is_taught_where_issues_are_filed_worked_and_documented(path, needles):
