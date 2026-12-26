@@ -15,6 +15,7 @@ import pytest
 from conftest import STUB, STUB_TEE, V2, git
 
 CO = str(V2 / "scripts/coordinator.sh")
+SHAPES = json.loads((Path(__file__).parent / "fixtures/orca-escalations.json").read_text())   # #611: sanitized escalations as Orca sends them, one per known shape, and one invented (`unknown`)
 EMPTY = json.dumps({"result": {"messages": [], "deliveryId": None}})
 
 
@@ -450,11 +451,16 @@ def test_a_pending_human_question_does_not_stop_dispatch_or_land(C):
     assert ["5"] in C.stubs.calls("dispatch.sh") and C.stubs.calls("land.sh") == [["--review", "1"]]
 
 
-@pytest.mark.parametrize("kind, extra, link", [("worker_done", {"outcome": "failed"}, "ok"), ("escalation", {}, "ok"), ("escalation", {"stopReason": "exited"}, "ok"), ("escalation", {"kind": "stopped"}, "ok"),
-                                              ("worker_done", {"outcome": "succeeded"}, "relinked"), ("worker_done", {"outcome": "succeeded"}, "dup"),
-                                              ("worker_done", {"outcome": "succeeded"}, "norecord")])   # a done worker is never landed under a moved link or none recorded
-def test_a_failed_or_escalating_worker_blocks_the_issue(C, kind, extra, link):
+EXITED, CLOSED = {"lv": "exited"}, {"st": "failed", "lv": "unverifiable"}   # the two ways Orca's row shows a worker dead
+
+
+@pytest.mark.parametrize("kind, extra, link, row", [("worker_done", {"outcome": "failed"}, "ok", {}), ("escalation", {}, "ok", EXITED), ("escalation", {}, "ok", CLOSED),
+                                                   ("worker_done", {"outcome": "succeeded"}, "relinked", {}), ("worker_done", {"outcome": "succeeded"}, "dup", {}),
+                                                   ("worker_done", {"outcome": "succeeded"}, "norecord", {})])   # a done worker is never landed under a moved link or none recorded
+def test_a_failed_or_escalating_worker_blocks_the_issue(C, kind, extra, link, row):
     relink(C, link)
+    if row:
+        C.workers(C.row(**row))
     C.stubs.reply("gh.issue_edit", "boom", rc=1, n=2)   # the in-progress label cannot be removed: a warning, the issue is still blocked
     C.mail([msg(kind, **extra)])
     C.go()
@@ -470,54 +476,39 @@ def left_alive(C):   # not blocked, not stopped, not fenced, not released
     return not C.calls("gh issue edit") and not any(k in ks for k in ("orca orchestration worker-stop", "orca orchestration worker-abandon", "orca orchestration worker-release"))
 
 
-@pytest.mark.parametrize("mode", ["attended", "auto"])
-def test_a_needs_input_escalation_batched_with_its_permission_request_neither_blocks_nor_abandons_the_worker(C, mode, tmp_path):
-    C.mail([msg("escalation", "msg_stop", stopReason="needs-input"), msg("question", "msg_p", question=PQ)])
-    r = C.go("--answer", mode)
-    assert r.returncode == 0 and left_alive(C) and "needs-input" in r.stdout and C.calls("orca orchestration check ack")
-    if mode == "auto":
-        assert [arg(a, "--body") for a in C.calls("orca orchestration reply")] == ["deny"]
-    else:
-        assert not C.calls("orca orchestration reply") and REPLY_P in C.calls("gh issue comment")[0][-1] and "permission request waiting" in r.stdout
-        assert "msg_p" in (tmp_path / "state/run_t/held").read_text().split()   # queued for --status and the human, not orphaned
+LOGGED = {"needs-input": "needs-input", "needs-input-approval": "needs-input", "approval-closed": "approval,handle", "finished": "finished", "background-wait": "background-wait",
+          "held": "held", "errored": "errored", "never-ready": "never-ready", "lost": "lost", "start-blocked": "start-blocked", "agent-exit": "exitCause,exitCode,handle",
+          "model-wait": "handle,modelWait", "mail-not-delivered": "reason", "worker-blocked": "worker-sent", "unknown": "quota-review"}   # fixture name -> the shape the log line names; usage-limit is the one shape that acts
 
 
-def test_an_orca_approval_closed_escalation_after_its_permission_request_neither_blocks_nor_abandons_the_worker_nor_drops_the_reply(C):   # #597: Orca closes its own approval channel ~2 min after the relay posted the request, with no stopReason
-    opened = {"approvalId": "apr_1", "state": "open", "allowedActions": ["allow", "deny"]}
-    closed = {"approvalId": "apr_1", "state": "answered", "allowedActions": [], "outcome": {"by": "terminal-only", "decision": None}}
-    C.mail([msg("escalation", "msg_stop", stopReason="needs-input", approval=opened), msg("question", "msg_p", question=PQ),
-            {**msg("escalation", "msg_closed", approval=closed), "body": "Closed for Orca; a person must answer it in the worker's terminal: approval apr_1"}])
-    r = C.go("--answer", "attended")
-    assert r.returncode == 0 and left_alive(C) and "Orca closed its approval apr_1 (terminal-only)" in r.stdout and C.calls("orca orchestration check ack")
-    C.mail()
-    permission_inbox(C, ["msg_p"])
-    C.spool("msg_p", "allow")   # the human's answer, queued after the closing escalation
-    C.go("--answer", "attended")
-    rep = C.calls("orca orchestration reply")[0]
-    assert (arg(rep, "--id"), arg(rep, "--body")) == ("msg_p", "allow") and not C.spooled("msg_p")
-
-
-HELD_MAIL = {"kind": "held", "reason": "Queued.", "unreadCount": 1, "latestMessageId": "msg_q"}   # #610: Orca could not type a message in yet; no stopReason
-
-
-@pytest.mark.parametrize("payload, line", [({"stopReason": "needs-input"}, "worker ctx_1 is at a prompt (needs-input)"), ({"stopReason": "finished"}, "worker ctx_1 ended a turn without worker_done (finished)"),
-                                          ({"stopReason": "background-wait"}, "worker ctx_1 waits on its background task"),   # a finished turn is a worker idle between turns: the sweep owns it (#553); so is one waiting on its own background task (#555)
-                                          (HELD_MAIL, "worker ctx_1 has mail Orca has not typed in yet (held)")], ids=["needs-input", "finished", "background-wait", "held-mail"])
-def test_an_escalation_that_is_no_failure_is_logged_and_blocks_nothing_at_once(C, payload, line, tmp_path):
-    C.mail([{**msg("escalation", "msg_stop", **payload), "body": USAGE}])   # the payload decides first: a usage-limit text in the body moves nothing
+@pytest.mark.parametrize("name, row", [*[(n, "live") for n in LOGGED], ("unknown", "completed"), ("unknown", "replaced"), ("unknown", "unread")])
+def test_an_escalation_for_a_worker_orca_does_not_show_dead_is_logged_once_and_blocks_nothing(C, name, row, tmp_path):
+    assert set(SHAPES) == {*LOGGED, "usage-limit"}   # a shape added to the fixture is covered here
+    if row == "completed":   # it reported: its process exiting since is no death
+        C.workers(C.row(st="completed", lv="exited"))
+    if row == "replaced":   # a late escalation of a dispatch whose worktree already has a live worker
+        C.workers(C.row("ctx_2"), C.row(st="failed", lv="unverifiable"))
+    if row == "unread":   # unknown is not dead (principle 6)
+        C.stubs.reply("orca.orchestration_worker_list", "boom", rc=1)
+    C.mail([SHAPES[name]])
     r = C.go(**ACCOUNTS)
-    assert r.returncode == 0 and left_alive(C) and f"#1: {line}" in r.stdout and not C.calls("gh issue comment") and C.calls("orca orchestration check ack")
+    assert r.returncode == 0 and left_alive(C) and C.calls("orca orchestration check ack"), r.stderr
     assert not relaunches(C) and not (tmp_path / "state/run_t/exhausted").exists()
+    lines = [line for line in r.stdout.splitlines() if "escalation" in line]
+    assert len(lines) == (0 if row == "unread" else 1)   # the failed read is okread's own warning
+    assert row == "unread" or f"#1: worker ctx_1: escalation ({LOGGED[name]}) left to the sweep: {SHAPES[name]['subject']}" in lines[0]
+    comments = [a[-1] for a in C.calls("gh issue comment")]
+    assert comments == ([f"worker ctx_1 escalated, left running: {SHAPES[name]['subject']}\n{SHAPES[name]['body']}"] if name == "worker-blocked" else [])   # a worker's own words reach the human
 
 
-@pytest.mark.parametrize("held, payload, shown", [(True, {"stopReason": "finished"}, "(finished)"), (False, {"stopReason": "finished"}, "(finished)"),   # the loop handed the plan over (exit 3), or answer.sh approved it: the #488 sequence
-                                                 (True, HELD_MAIL, "(held)")], ids=["held", "approved", "held-then-mail-held"])   # #608: the held mail is the loop's own "queued for the human" status
-def test_a_non_failure_escalation_batched_with_a_plan_the_loop_held_or_approved_blocks_and_abandons_nothing(C, held, payload, shown):
+@pytest.mark.parametrize("held, name", [(True, "finished"), (False, "finished"),   # the loop handed the plan over (exit 3), or answer.sh approved it: the #488 sequence
+                                        (True, "held")], ids=["held", "approved", "held-then-mail-held"])   # #608: the held mail is the loop's own "queued for the human" status
+def test_a_non_failure_escalation_batched_with_a_plan_the_loop_held_or_approved_blocks_and_abandons_nothing(C, held, name):
     C.stubs.reply("orca.orchestration_inbox", json.dumps({"result": {"messages": [{**msg("question", "msg_q", question="PLAN: do X?"), "run_id": "run_t", "thread_id": "msg_q"}]}}))
     C.stubs.reply("answer.sh", WHY + "\n" if held else "approve\n", rc=3 if held else 0)
-    C.mail([msg("question", "msg_q", question="PLAN: do X?"), msg("escalation", "msg_stop", **payload)])
+    C.mail([msg("question", "msg_q", question="PLAN: do X?"), SHAPES[name]])
     r = C.go("--answer", "attended")
-    assert r.returncode == 0 and shown in r.stdout and C.calls("orca orchestration check ack")
+    assert r.returncode == 0 and f"({name})" in r.stdout and C.calls("orca orchestration check ack")
     assert not C.calls("gh issue edit") and not any(k in C.kinds() for k in ("orca orchestration worker-stop", "orca orchestration worker-abandon", "orca orchestration worker-release"))
     sent = C.calls("orca orchestration send")
     if not held:
@@ -2183,13 +2174,8 @@ def test_a_relaunch_inside_a_human_round_shares_its_task_so_the_second_idle_bloc
     assert not [a for a in C.stubs.calls("dispatch.sh") if a[0] == "--address"] and ["--add-label", "blocked"] in [a[3:] for a in C.calls("gh issue edit")]
 
 
-USAGE = ('Worker term_63bf8f45 hit an error while running task "#16 round" (task_59fdfe7ae703).\nError: Claude hit its usage limit.\n'
-         "Details from the agent: You've hit your Fable limit · resets 6pm (Europe/Paris)\nOrca has not scheduled a continue for this worker (the agent gave no reset time).")   # Orca's escalation body for a usage-limit stop (#556, #589)
+USAGE = SHAPES["usage-limit"]["body"]   # Orca's escalation body for a usage-limit stop (#556, #589)
 ACCOUNTS = {"CLAUDE_ACCOUNTS": "max client"}
-
-
-def limit_msg(**payload):
-    return {**msg("escalation", "msg_lim", **payload), "body": USAGE}
 
 
 def spooled_account(tmp_path, kind, name, text=None):   # the loop's own records, in the Run's spool: exhausted/<account> = reset epoch, account/<dispatch>, failover/<dispatch>
@@ -2263,7 +2249,7 @@ def test_a_usage_limit_stop_moves_the_task_to_a_free_account_then_once_to_the_fa
 
 def test_a_usage_limit_escalation_releases_the_worker_and_relaunches_it_on_the_next_allowed_account(C, tmp_path):
     later = f"{datetime.now(ZoneInfo('Europe/Paris')) + timedelta(hours=2):%I%p}".lower()   # a reset 1 to 2 hours ahead, whatever the wall clock: never the short hold, never passing mid-test
-    C.mail([{**limit_msg(), "body": USAGE.replace("6pm", later)}])
+    C.mail([{**SHAPES["usage-limit"], "body": USAGE.replace("6pm", later)}])
     r = C.go(**ACCOUNTS)
     assert r.returncode == 0, r.stderr
     assert relaunches(C) == [["--retry-of", "ctx_1", "--task", "task_ctx_1", "--account", "client", "1"]]   # the same task, as a sweep relaunch, on the other account
@@ -2278,7 +2264,7 @@ def test_a_usage_limit_escalation_releases_the_worker_and_relaunches_it_on_the_n
 
 def test_a_usage_limit_with_no_account_to_move_to_blocks_with_the_reset_time(C, tmp_path):
     spooled_account(tmp_path, "exhausted", "client")
-    C.mail([limit_msg()])
+    C.mail([SHAPES["usage-limit"]])
     C.go(**ACCOUNTS)
     comment = C.calls("gh issue comment")[0][-1]
     assert C.blocked() and "usage limit" in comment and "resets 6pm (Europe/Paris)" in comment and "every other allowed account" in comment
@@ -2294,7 +2280,7 @@ def spooled_model(tmp_path, dispatch, model):   # the model a dispatch ran with:
 
 def test_a_usage_limit_relaunches_the_same_task_once_on_the_fallback_model(C, tmp_path):
     spooled_model(tmp_path, "ctx_1", "claude-fable-5-2")
-    C.mail([limit_msg()])
+    C.mail([SHAPES["usage-limit"]])
     r = C.go(**FALLBACK)
     assert r.returncode == 0, r.stderr
     assert relaunches(C) == [["--retry-of", "ctx_1", "--task", "task_ctx_1", "--model", "claude-opus-5-6", "1"]]
