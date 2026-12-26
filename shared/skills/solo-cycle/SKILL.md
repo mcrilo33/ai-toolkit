@@ -45,7 +45,7 @@ At the PLAN gate, group the plan's steps into **concurrency groups** and name th
 - **Spend ceilings hold when concurrent.** Each concurrent paid run gets its own explicit share of the ceiling (e.g. `--max-usd`); the shares sum to at most the approved ceiling, the plan states the split, and the `SPEND_APPROVE_USD` test is on that sum.
 - **Rate limits.** Runs on different providers or models go in parallel; calls to the same model on the same key respect its limit (e.g. an OpenRouter key at 20 requests/minute on Sonnet), so they are bounded or serial.
 - **Detach long paid runs**: one `nohup` process per run with its own log, watched by a monitor or an until-loop, never a foreground `sleep`, or they die with the session. Do the docs and report work while they run; on resume, read the logs rather than re-launching.
-- **Subagents**: at most `SPOKE_SUBAGENT_CAP` at once, read like `SPEND_APPROVE_USD` (`grep -m1 '^SPOKE_SUBAGENT_CAP='`, same two files; unset or not a number = 2). A helper call names its model: Sonnet for reading, searching, extraction and mechanical replays, your own model only where the step needs your judgment. An issue that names a model for a step wins; `code-review` keeps the model in its definition.
+- **Subagents**: at most `SPOKE_SUBAGENT_CAP` at once, read like `SPEND_APPROVE_USD` (`grep -m1 '^SPOKE_SUBAGENT_CAP='`, same two files; unset or not a number = 2). A helper call names its model: Sonnet for reading, searching, extraction and mechanical replays, your own model only where the step needs your judgment. An issue that names a model for a step wins; an agent whose definition sets a model (`code-review`, `security-reviewer`, the scopers) keeps it.
 
 ## The cycle (per subtask)
 
@@ -103,7 +103,7 @@ On a `Land: human` issue (your seed or address text says so, and so does the iss
 
 ## Rules of thumb
 
-- Rulings of the same kind that are ready together go in one `ask`: a numbered list, a recommendation for each (`approve` takes them all). A ruling that blocks work now is sent at once, never held back to wait for others.
+- Rulings of the same kind that are ready together go in one `ask`: a numbered list, a recommendation for each (`approve` takes them all). A ruling that blocks work now is sent at once, never held back to wait for others. A reply settles only the rulings listed: a later batch is a new `ask`.
 - Push once per subtask; commit granularity inside it is free (RED + GREEN minimum for TDD).
 - Strong criteria ("tests X, Y pass") beat weak ones ("make it work"); state them in the plan.
 - A session todo list is fine scratch for the live subtask; nothing reads it. The issue is the contract.
