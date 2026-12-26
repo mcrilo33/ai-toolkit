@@ -1000,7 +1000,7 @@ def test_pre_commit_blocks_the_base_branch_only_in_the_main_checkout(hooked, tmp
     assert commit(root, msg).returncode == 0
     assert commit(root, msg, BASE_BRANCH="topic").returncode != 0
     local = tmp_path / "local.env"
-    local.write_text('SECRET_PROBE=$(exit 1)\nBASE_BRANCH="topic"\n')   # read as text, never sourced
+    local.write_text('SECRET_PROBE=$(exit 1)\nBASE_BRANCH="topic"\nBASE_BRANCH=other\n')   # read as text, never sourced; the first declaration wins, as in load_env
     r = commit(root, msg, AI_TOOLKIT_LOCAL_ENV=str(local))
     assert r.returncode != 0 and "no commits on topic" in r.stderr
     assert commit(root, msg, AI_TOOLKIT_LOCAL_ENV=str(local), BASE_BRANCH="main").returncode == 0   # the environment wins
