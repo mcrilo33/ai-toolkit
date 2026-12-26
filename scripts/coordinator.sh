@@ -92,14 +92,13 @@ okread() {   # <jq options and program> -- <Orca read>: the program's output on 
   c="$(jq -r '.error.code // empty' <<< "$o" 2> /dev/null || true)"; warn "orca $1 $2 failed: ${c:-no reply}"; return 1
 }
 wl() {   # every page of the Run's workers (newest first, 100 a page), in the shape of one reply; live = dispatchStatus "dispatched"
-  local cur="" out all="[]"
+  local cur="" out all=""
   while :; do
-    # shellcheck disable=SC2016  # okread's argument is a jq program
-    out="$(okread -rc --argjson a "$all" '(.result.page.nextCursor // ""), $a + .result.workers' -- orchestration worker-list --run "$run" --limit 100 ${cur:+--cursor "$cur"} --full)" || return 1   # one jq a page: the next cursor, then the workers so far
-    cur="${out%%$'\n'*}"; all="${out#*$'\n'}"
+    out="$(okread -rc '(.result.page.nextCursor // ""), .result.workers' -- orchestration worker-list --run "$run" --limit 100 ${cur:+--cursor "$cur"} --full)" || return 1   # one jq a page: the next cursor, then its workers
+    cur="${out%%$'\n'*}"; all+="${out#*$'\n'}"$'\n'
     [ -n "$cur" ] || break
   done
-  printf '{"result":{"workers":%s}}\n' "$all"
+  jq -sc '{result: {workers: (add // [])}}' <<< "$all"   # the pages go on stdin, never in an argument: a long Run's history is past the OS limit (#622)
 }
 pj() { jq -r --arg k "$2" '(.payload // "{}" | if type == "string" then fromjson else . end)[$k] // empty' <<< "$1"; }   # payload field of a message
 question_of() { local q; q="$(pj "$1" question)"; [ -n "$q" ] || q="$(jq -r '.body // ""' <<< "$1")"; printf '%s' "$q"; }
