@@ -444,6 +444,39 @@ def test_worker_list_is_read_page_by_page_so_rounds_survive_more_than_a_page_of_
     assert [a[0] for a in C.stubs.calls("dispatch.sh")].count("--address") == 1   # ctx_1 sits on page 2; the 2 rows count as one spent round
 
 
+# serves worker-list by its --cursor from the file page.<cursor> (c0 = the first page), with cat: the stub's own `read` takes seconds on a page this size
+PAGED = STUB.replace('k="$1_$2"; ', 'if [[ $2 == worker-list ]]; then a="$*"; c=c0; [[ $a != *--cursor* ]] || { c="${a#*--cursor }"; c="${c%% *}"; }; exec cat "$d/page.$c"; fi\nk="$1_$2"; ', 1)
+
+
+def long_history(C, tmp_path, link_script):   # three pages of one row each, newest first: two settled rows of 600 KB, then the live ctx_1. The 1.2 MB before the last page is past macOS ARG_MAX (1 MiB) and Linux's 128 KB per argument (#622)
+    link_script(tmp_path / "stubs/bin/orca", PAGED)
+    old = [{**C.row(d, st="completed"), "resource": {"worktreeId": "r::/elsewhere"}, "pad": "x" * 600_000} for d in ("ctx_9", "ctx_8")]
+    for cur, row, nxt in (("c0", old[0], "c1"), ("c1", old[1], "c2"), ("c2", C.row(), None)):
+        (tmp_path / "stubs" / f"page.{cur}").write_text(json.dumps({"result": {"workers": [row], "page": {"nextCursor": nxt}}}))
+
+
+def test_a_worker_history_past_arg_max_still_lands_dispatches_and_lists_the_live_worker(C, tmp_path, link_script):
+    long_history(C, tmp_path, link_script)
+    C.stubs.reply(key("dispatch.sh", "--next", "--dry-run"), "7\n")
+    C.stubs.reply("gh.issue_view", issue_json())
+    C.mail([msg("worker_done", outcome="succeeded")])
+    r = C.go("--cap", "2")
+    assert "Argument list too long" not in r.stderr, r.stderr
+    assert len(C.stubs.calls("land.sh")) == 1 and ["7"] in C.stubs.calls("dispatch.sh")
+    live = lambda out: re.findall(r"^  (ctx_\d) ", out, re.M)  # noqa: E731
+    assert live(C.go("--status", ORCA_TERMINAL_HANDLE="").stdout) == ["ctx_1"]
+    (tmp_path / "stubs/page.c2").unlink()   # a page that cannot be read: no partial list
+    r = C.go("--status", ORCA_TERMINAL_HANDLE="")
+    assert "(Orca did not answer)" in r.stdout and not live(r.stdout) and "orca orchestration worker-list failed" in r.stderr
+
+
+def test_wait_still_reports_a_decision_with_a_worker_history_past_arg_max_and_an_open_human_round(C, tmp_path, link_script):   # #622: round_q reads the workers before --wait reads the queue
+    long_history(C, tmp_path, link_script)
+    C.stubs.reply("gh.api_user", "me\n")
+    r = watched(C, ([], [], [R1]), ([], [4], [R1]))
+    assert r.returncode == 0 and r.stdout.split() == ["4", "i:0"], r.stderr
+
+
 QUEUES_IN_THE_WAIT = STUB.replace("n=${0##*/}", """n=${0##*/}; [[ " $* " != *" --wait "* || ! -f $STUB_DIR/queue ]] || { IFS= read -r to < "$STUB_DIR/queue"; rm "$STUB_DIR/queue"; echo > "$to"; }""", 1)   # the first wait queues a plain dispatch request, as --dispatch would while the loop waits
 WAITS = {   # (the case's settings, the --timeout-ms of every wait, the sweeps: one per full wait without a message)
     "idle": ({}, ["300000"], 1),
