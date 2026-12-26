@@ -39,8 +39,9 @@ def synced(repo):
     return repo.root.resolve() / ".ai-toolkit"
 
 
-def test_spoke_exports_native_otel_env_and_passes_args_through(run, stubs, repo, tmp_path):
-    (tmp_path / "l.env").write_text("SECRET_PROBE=s3cret\n")
+def test_spoke_exports_native_otel_env_and_passes_args_through(run, stubs, repo, tmp_path, monkeypatch):
+    monkeypatch.delenv("BASE_BRANCH", raising=False)
+    (tmp_path / "l.env").write_text("SECRET_PROBE=s3cret\nBASE_BRANCH=integration\n")
     tk = synced(repo)
     wt = in_spoke(repo)
     (wt / ".ai-toolkit/task.md").write_text("# #464 feat(otel): tag spoke telemetry\n\nbody mentioning # #7\n")
@@ -49,7 +50,7 @@ def test_spoke_exports_native_otel_env_and_passes_args_through(run, stubs, repo,
     assert r.returncode == 0 and stubs.calls("claude") == [[*MCP(tk), "--settings", WORKER_SETTINGS(tk), "--model", "m"]], r.stderr   # main's files, from a worker's worktree
     assert "CLAUDE_CODE_ENABLE_TELEMETRY=1" in env and "OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4317" in env
     assert "OTEL_RESOURCE_ATTRIBUTES=spoke_run_id=abc-123,repo=origin,issue=464" in env and "OTLP_HEADERS" not in env
-    assert "SECRET_PROBE" not in env and "s3cret" not in env
+    assert "BASE_BRANCH=integration" in env.splitlines() and "SECRET_PROBE" not in env and "s3cret" not in env   # the one key the guards need, nothing else of the local file
     assert f"AI_TOOLKIT_DIR={tk}" in env   # the hooks and /coordinate read the guards' place from here
 
 
@@ -86,7 +87,9 @@ def test_spoke_is_a_plain_claude_without_a_run_id_or_when_opted_out(run, stubs, 
 
 
 @pytest.mark.parametrize("stamp,suffix", [("abcdef012345\n", ",toolkit_version=abcdef012345"), (None, "")])
-def test_spoke_tags_a_session_in_a_synced_main_checkout_as_the_coordinator(run, stubs, repo, stamp, suffix):
+def test_spoke_tags_a_session_in_a_synced_main_checkout_as_the_coordinator(run, stubs, repo, tmp_path, monkeypatch, stamp, suffix):
+    monkeypatch.delenv("BASE_BRANCH", raising=False)
+    (tmp_path / "l.env").write_text("BASE_BRANCH=integration\n")
     tk = synced(repo)
     if stamp is not None:
         (tk / "toolkit-version").write_text(stamp)
@@ -95,7 +98,9 @@ def test_spoke_tags_a_session_in_a_synced_main_checkout_as_the_coordinator(run, 
     env = stubs.env("claude")
     assert "CLAUDE_CODE_ENABLE_TELEMETRY=1" in env and f"OTEL_RESOURCE_ATTRIBUTES=role=coordinator,repo=origin{suffix}\n" in env + "\n"
     assert "spoke_run_id" not in env and "issue=" not in env
-    assert run([SPOKE], cwd=repo.root, AI_TOOLKIT_OTEL=0).returncode == 0 and "TELEMETRY" not in stubs.env("claude")   # the opt-out covers the coordinator too
+    assert "BASE_BRANCH=" not in env   # nothing declared: the shipped default is not exported, the guards keep following origin/HEAD
+    assert run([SPOKE], cwd=repo.root, AI_TOOLKIT_OTEL=0, AI_TOOLKIT_LOCAL_ENV=tmp_path / "l.env").returncode == 0 and "TELEMETRY" not in stubs.env("claude")   # the opt-out covers the coordinator too
+    assert "BASE_BRANCH=integration" in stubs.env("claude").splitlines()
 
 
 @pytest.mark.parametrize("project,worker,args,ok,passed,fwd", [

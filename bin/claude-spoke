@@ -38,7 +38,8 @@ top="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 # passed with --settings, so the project's own settings cannot replace or switch them off. Orca's Claude command is one path for every project: an unsynced project
 # gets plain claude; a worker with no file is refused, never started without guards. A second --settings would silently drop the first (the last wins): refused too.
 tk="$(git rev-parse --path-format=absolute --git-common-dir 2> /dev/null || echo "$top/.git")"; tk="${tk%/*}/.ai-toolkit"
-synced=""; if [ -s "$top/.ai-toolkit/spoke-run-id" ] || [ -f "$tk/claude-settings.json" ]; then synced=1; load_env; fi   # a worker, or any other session in a synced project: the coordinator or hub, or a declared feature session
+synced=""; if [ -s "$top/.ai-toolkit/spoke-run-id" ] || [ -f "$tk/claude-settings.json" ]; then synced=1; AI_TOOLKIT_ENV=/dev/null load_env; [ -z "${BASE_BRANCH+set}" ] || export BASE_BRANCH; load_env; fi   # a worker, or any other session in a synced project: the coordinator or hub, or a declared feature session
+# The guards run in Claude's environment and need BASE_BRANCH: that one key, and only if the caller or the local env file declares it (the first load_env reads no shipped file, whose `main` would hide a remote default such as master).
 if [ -f "$tk/claude-settings.json" ]; then
   jq -e '.disableAllHooks == false and ((.hooks.PreToolUse // []) | length) > 0' "$tk/claude-settings.json" > /dev/null 2>&1 \
     || die "$tk/claude-settings.json is unreadable or does not register the guards (disableAllHooks false, PreToolUse hooks): sync ai-toolkit again, never a session without them"
