@@ -91,8 +91,8 @@ def L(stubs, repo, run, tmp_path, link_script, origin_template):
                                                    {"dispatchId": "ctx_9", "resource": {"worktreeId": f"r::{wt}"}}]}}))
     stubs.reply("gh.run_list", GREEN)
 
-    def go(*args, cwd=None, **env):
-        return run(["bash", LAND, *args], cwd=cwd or repo.root, **{"AI_TOOLKIT_POLL": 0, "CI_TRIES": 3, **env})
+    def go(*args, cwd=None, **env):   # REVIEW_CMD: an approval that records nothing, so no test starts the real review.sh
+        return run(["bash", LAND, *args], cwd=cwd or repo.root, **{"AI_TOOLKIT_POLL": 0, "CI_TRIES": 3, "REVIEW_CMD": "true", **env})
 
     def trail():   # every orca/gh call and every ref update on origin, in order
         rows = [ln.split("\x1f") for ln in log.read_text().splitlines()]
@@ -520,9 +520,17 @@ def review_script(tmp_path, link_script):
     return link_script(tmp_path / "review.sh", '#!/bin/sh\ngh review "$@"\nexit "${REVIEW_RC:-0}"\n')
 
 
-def test_review_is_skipped_by_default(L, tmp_path, link_script):
-    assert L.go("9", REVIEW_CMD=review_script(tmp_path, link_script)).returncode == 0
-    assert ("gh", "review", "9") not in L.trail()
+def test_review_runs_by_default_and_only_no_review_skips_it(L, tmp_path, link_script):
+    rev = review_script(tmp_path, link_script)
+    before = main_sha(L)
+    r = L.go("9", REVIEW_CMD=rev, REVIEW_RC=1)
+    assert r.returncode == 3 and "review did not approve" in r.stderr, r.stderr
+    assert ("gh", "review", "9", L.tip) in L.trail()
+    no_side_effects(L, before)
+    n = len(L.trail())
+    r = L.go("--no-review", "9", REVIEW_CMD=rev, REVIEW_RC=1)
+    assert r.returncode == 0 and main_sha(L) == L.tip, r.stderr
+    assert not [t for t in L.trail()[n:] if t[:2] == ("gh", "review")]
 
 
 def test_review_runs_first_and_a_non_approval_exits_3(L, tmp_path, link_script):
