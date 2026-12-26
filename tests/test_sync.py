@@ -534,9 +534,11 @@ def test_no_commit_local_only_and_the_toolkit_itself_commit_nothing(host_sync, h
     git(h, "checkout", "-q", "-b", "dev")   # off the base branch: a committing run would refuse, so these runs prove they never try
     git(src / "v2", "symbolic-ref", "HEAD", "refs/heads/trunk")   # the toolkit is not on BASE_BRANCH either
     (tmp_path / "link").symlink_to(src / "v2")
+    write(src / "v2" / "orca.yaml", "setup: ./scripts/setup.sh\n")
     before = (history(h), history(origin, "main"))
     r = host_sync(tgt=tmp_path / "link" if how.endswith("symlink") else src / "v2") if how.startswith("the-toolkit") else host_sync(how)
     assert r.returncode == 0, r.stderr
+    assert (src / "v2" / "orca.yaml").read_text() == "setup: ./scripts/setup.sh\n" and not (src / "v2" / "orca.yaml.bak").exists()   # a sync into itself keeps the toolkit's own orca.yaml
     assert (history(h), history(origin, "main")) == before and history(src / "v2") == []   # no commit anywhere, no push
     assert (h / "orca.yaml").exists() == (not how.startswith("the-toolkit"))   # orca.yaml is written (no-commit) or written and excluded (local-only), never committed
 
