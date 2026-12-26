@@ -7,6 +7,7 @@
 # bounded number of rounds, then the issue is labelled blocked; worker_done failed: blocked. An escalation is a failure only as a usage-limit stop, or when Orca's row shows the worker dead; any other is one log line (one the worker typed itself is also commented on the issue) and is left to the permission relay and the sweep. Every 2nd empty wait (COORD_SWEEP_EVERY,
 # ~10 min): a sweep of the workers that died or went idle without worker_done: one relaunch, then blocked. Idle = silent (no terminal output, heartbeat or
 # liveness change, and no tool call in flight, nor a turn ended on its own background task (worker-show's projection.stage.backgroundWait), for under COORD_TOOL_MAX minutes (90): a long build is activity) for COORD_IDLE_MIN minutes (21) with no open question: worst-case detection = that bound + the sweep period (~31 min). A silent worker Orca shows parked on a human-only prompt, or cannot prove (absent agentWait, null terminal), is blocked at once, never relaunched: the loop cannot answer it, and its slot and Scope must not be held without bound, in either --answer mode (the block comment is the notice). The relaunch shares rounds() with review rounds: a worktree already re-dispatched is blocked at its first idle.
+# The routing of a land's leftover findings (triage) runs in the background (#621): the loop goes on; a normal exit, --drain's end and the toolkit sync wait for it.
 # Stops at --until, or with --drain when nothing is ready and no worker is live. No state files: rounds, workers and issues are read
 # back from Orca (worker-list, worktree list) and GitHub. Sub-commands are overridable for tests: DISPATCH_CMD LAND_CMD ANSWER_CMD OTEL_CMD.
 # --answer attended (the /coordinate attended loop, #450): the routine work out of sight, the human only for a decision. A routine plan is approved by answer.sh; a plan it hands over (exit 3, a reason) and every permission
@@ -336,16 +337,18 @@ else
   run="$(jq -r '.result.run.id // empty' <<< "$out" 2> /dev/null || true)"
   [ -n "$run" ] || die "run-create returned no run id: $out"
 fi
-if [ "$stop" = 1 ]; then   # the caller holds the Run now: the loop's wait returned consumer_fenced and it exits 0 at the end of its current step.
+if [ "$stop" = 1 ]; then   # the caller holds the Run now: the loop's wait returned consumer_fenced and it exits 0 at the end of its current step, once a running routing has ended.
   for ((i = 0; i < ${COORD_STOP_TRIES:-900}; i++)); do   # Wait on the loop's own holder.<pid>, never on run-show: a second --stop already finds itself the holder
     live_hold ne "$H" > /dev/null || { log "run $run bound to $H: no coordinator.sh holds it any more (stopped, or none was running)"; exit 0; }
     sleep "${COORD_STOP_POLL:-1}"
   done
-  die "run $run is bound to $H, but coordinator.sh is still finishing its step (a land?): it exits when done, see --status"
+  die "run $run is bound to $H, but coordinator.sh is still finishing its step (a land or a routing?): it exits when done, see --status"
 fi
 mode="$answer${until:+ until $until}"; [ "$drain" = 0 ] || mode="$mode drain"
 died() {   # the EXIT trap, $1 = the exit status, $2 = the last command: every exit is logged (loop.log outlives the pane); attended, typed into the session for any but 0 and Ctrl-C
-  local sig="" how="on an error" rd="read its terminal"; rm -f "$errf" "$hf"
+  local sig="" how="on an error" rd="read its terminal"
+  if [ "$1" = 0 ] && [ -n "$(jobs -rp)" ]; then log "waiting for the running routing before exiting"; wait; fi   # #621: a normal exit closes this pane, which would kill a routing; the holder file stays meanwhile, so --stop keeps waiting
+  rm -f "$errf" "$hf"
   case $1 in 129) sig="SIGHUP (its terminal was closed)" ;; 143) sig="SIGTERM" ;; esac
   case $1 in 0 | 130 | 129 | 143) log "exiting: status $1${sig:+ = $sig}, last command: ${2:0:100}" ;; *) log "exiting on an error: status $1, last command: ${2:0:100}" ;; esac
   [ -z "$sig" ] || { how="by $sig"; rd="see $lf"; }
@@ -487,7 +490,7 @@ on_question() {
   fi
 }
 triage() {   # $1 = land output, $2 = the worker's report: after a land, hand what is left over (review warnings, the report's DEFERRED: lines) to the scoper agents (bug-triage rule)
-  local items max="${TRIAGE_CAP:-3}" t="${TRIAGE_TIMEOUT:-600}" routed kept out rc pid of rcf prompt   # in ONE headless session, killed after $t s; never fails the land (the caller ignores the status),
+  local items max="${TRIAGE_CAP:-3}" t="${TRIAGE_TIMEOUT:-600}" routed kept out rc pid of rcf prompt   # in ONE headless session, run in the background and killed after $t s; never fails the land (the caller ignores the status),
   items="$(sed -n 's/^WARNING: /review warning: /p' <<< "$1")"   # a failure or an expiry keeps the text as a warning + an issue comment
   items="$(sed -n 's/^DEFERRED: \(..*\)/deferred: \1/p' <<< "$2")${items:+$'\n'$items}"   # the worker's marked deferrals go first: the cap must not drop them for warnings; no mark, no routing
   items="${items#$'\n'}"; [ -n "$items" ] || return 0
@@ -567,7 +570,7 @@ on_done() {
          case $cr in 0) event "landed #$issue" ;; 7) event "awaiting main #$issue" ;; *) block "landed, but cleanup is incomplete (finish with land.sh --cleanup-only $issue); blocked so the still-open issue is not dispatched again" ;; esac; fi ;;
     *) block "land.sh exited $rc: $last" ;;
   esac; rm -f "$sd/landing"
-  case $rc in 0 | 6 | 7) triage "$out" "$(jq -r '.body // ""' <<< "$1")" || true ;; esac   # landed: what is left over goes to the scopers, after the land's own work
+  case $rc in 0 | 6 | 7) ( triage "$out" "$(jq -r '.body // ""' <<< "$1")" || true ) < /dev/null & ;; esac   # landed: what is left over goes to the scopers, after the land's own work, in the background (#621): the loop goes on, and the job keeps its own $issue. The ( ) is needed: bash 3.2 replaces a background function's shell with the first `command` it reaches (gh() in lib.sh), dropping the rest of the routing
 }
 # model_fallback <why> <escalation body> [account]: #551. A usage-limit stop the account failover could not absorb relaunches the same task, once per issue, on FALLBACK_MODEL (the limit is per model: the same account still serves the other one,
 # so it is named again, also when it was just marked exhausted). The model the stopped dispatch ran with is the loop's own record (dispatch.sh, model/<dispatch>): none, or any dispatch of the issue already on FALLBACK_MODEL (one per issue, whichever dispatch it was), is today's block. The relaunch is a failover
@@ -777,8 +780,8 @@ notify_queue() {   # attended: tell the session of a decision that was not queue
 }
 tv() { local f="$here/../toolkit-version" s=""; [ ! -f "$f" ] || read -r s < "$f" || true; printf '%s' "${s%-dirty}"; }   # the sha of the toolkit this project is synced from (-dirty ignored: an unchanged sha is no new version)
 tv0="$(tv)"; tried=""; bad=""
-autosync() {   # at a wake, where no land, dispatch or answer is under way: sync this project once per newer toolkit sha (AUTO_SYNC=1, TOOLKIT_DIR a git checkout), then re-exec on a new installed version (ours, a toolkit land's self-sync, or a manual one)
-  local now new o; [ "${AUTO_SYNC:-0}" = 1 ] || return 0; now="$(tv)"
+autosync() {   # at a wake, where no land, dispatch, answer or routing is under way: sync this project once per newer toolkit sha (AUTO_SYNC=1, TOOLKIT_DIR a git checkout), then re-exec on a new installed version (ours, a toolkit land's self-sync, or a manual one)
+  local now new o; [ "${AUTO_SYNC:-0}" = 1 ] && [ -z "$(jobs -rp)" ] || return 0; now="$(tv)"   # #621: not while a routing runs: the re-exec would forget the job, and the exit could no longer wait for it
   if [ -n "$now" ] && new="$(git -C "${TOOLKIT_DIR:-/nonexistent}" rev-parse --short=12 HEAD 2> /dev/null)" && [ "$new" != "$now" ] && [ "$new" != "$tried" ]; then
     tried="$new"; o="$(bash "$TOOLKIT_DIR/scripts/sync.sh" "$(cd "$here/../.." && pwd -P)" 2>&1)" || warn "toolkit sync to $new refused, not retried until the toolkit moves: ${o##*$'\n'}"
     now="$(tv)"
@@ -798,8 +801,8 @@ while :; do
     log "reached $until: switching to away, on this Run"; answer=away; until=""; mode=away; record_attended ""; [ "$drain" = 0 ] || mode="$mode drain"; orig=(--answer away --cap "$cap"); [ "$drain" = 0 ] || orig+=(--drain); printf '%s %s\n' "$H" "$mode" > "$hf"   # #546: the session is no longer there, what waits goes to the webhook (what was handed over is in $sent)
   fi
   [ -z "${COORD_MAX_TICKS:-}" ] || [ "$tick" -le "$COORD_MAX_TICKS" ] || break
-  autosync; fill
-  if [ "$drain" = 1 ] && [ "$ready" = 0 ] && [ "$(wl | nlive)" = 0 ]; then log "drained"; event drained; break; fi
+  routing="$(jobs -rp)"; autosync; fill   # read before fill: drained only once a fill has run after the last routing, which may have filed a ready issue
+  if [ "$drain" = 1 ] && [ "$ready" = 0 ] && [ -z "$routing" ] && [ "$(wl | nlive)" = 0 ]; then log "drained"; event drained; break; fi
   drain_replies
   rc=0; woken=0; wait_ms="${COORD_WAIT_MS:-300000}"   # 30 s while a question waits for the human: its reply is picked up soon
   [ "$(pending '| .open | length')" -eq 0 ] 2> /dev/null || wait_ms="${COORD_WAIT_PENDING_MS:-30000}"
