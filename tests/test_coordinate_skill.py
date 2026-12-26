@@ -139,13 +139,15 @@ def test_between_stop_and_its_exit_the_session_handles_nothing():
     attended = section("Switching")
     assert re.search(r"Never start the other loop", attended) and re.search(r"exits? 0", attended)
     assert "chat session" in attended and "coordinator-stop" in attended   # --stop needs no terminal handle of its own
-    assert "run_in_background" in attended and "7200000" in attended   # a foreground Bash call is killed at 600 s, before the exit 0/1 can return
+    assert "run_in_background" in attended and "7200000" in attended and "86400000" not in attended   # a foreground Bash call is killed at 600 s, before the exit 0/1 can return; --stop ends by itself
 
 
 def test_a_chat_session_start_report_names_the_orca_notification_setting_the_card_sound_depends_on():
     start = section("Start")
     assert re.search(r"chat session.{0,200}start report", start) and re.search(r"Settings . Notifications . .Agent Task Complete", start)   # said once, before the first decision, not after a missed one
     assert "notifications enabled" in start and "workspace not muted" in start   # the whole condition under which Orca sounds the card
+    arm = next(line for line in SKILL.splitlines() if "arm the watcher" in line)   # a comment inside Start's bash block, which section() stops at
+    assert "run_in_background and timeout: 86400000" in arm and "7200000" not in arm   # #612: an idle Run wakes the chat once a day, not every 2 h
 
 
 def test_a_chat_session_decision_is_alerted_by_a_mandatory_ask_user_question_card():

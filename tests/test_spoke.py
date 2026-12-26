@@ -161,15 +161,19 @@ def test_a_worker_starts_with_only_the_toolkit_mcp_list(run, stubs, repo, local,
     assert stubs.calls("claude") == ([[*MCP(tk, *[local] * bool(local)), "--settings", WORKER_SETTINGS(tk), *fwd]] if ok else []) and (ok or "mcp" in r.stderr)
 
 
-def test_a_worker_gets_notifications_disabled_and_remote_control_off_a_coordinator_remote_control_on(run, stubs, repo):
+def test_a_worker_gets_notifications_disabled_and_remote_control_off_a_coordinator_remote_control_on(run, stubs, repo, monkeypatch):
+    monkeypatch.delenv("BASH_MAX_TIMEOUT_MS", raising=False)   # the suite may run inside a coordinator session, which has it
     tk = synced(repo)
-    assert run([SPOKE, "-p"], cwd=in_spoke(repo)).returncode == 0 and run([SPOKE, "-p"], cwd=repo.wt("h")).returncode == 0
+    assert run([SPOKE, "-p"], cwd=in_spoke(repo)).returncode == 0 and "BASH_MAX_TIMEOUT_MS" not in stubs.env("claude")   # a stuck command in a worker must still end
+    assert run([SPOKE, "-p"], cwd=repo.wt("h")).returncode == 0 and "BASH_MAX_TIMEOUT_MS=86400000\n" in stubs.env("claude") + "\n"   # #612: the idle --wait watcher lasts 24 h
     worker, human = stubs.calls("claude")
     cfg = json.loads(worker[worker.index("--settings") + 1])
     assert cfg["preferredNotifChannel"] == "notifications_disabled" and cfg["remoteControlAtStartup"] is False and cfg["disableAllHooks"] is False and cfg["hooks"]["PreToolUse"]   # the guards ride along; off even when the user's own settings turn it on
     hcfg = json.loads(human[human.index("--settings") + 1])
     assert hcfg["remoteControlAtStartup"] is True and "preferredNotifChannel" not in hcfg and hcfg["disableAllHooks"] is False and hcfg["hooks"]["PreToolUse"]   # no run id: its own alerts stay on
     assert human == ["--settings", COORD_SETTINGS(tk), "-p"]
+    assert run([SPOKE], cwd=repo.root, AI_TOOLKIT_OTEL=0, BASH_MAX_TIMEOUT_MS=1000).returncode == 0 and "BASH_MAX_TIMEOUT_MS=1000\n" in stubs.env("claude") + "\n"   # the caller's own value is kept
+    assert run([SPOKE], cwd=repo.root, AI_TOOLKIT_OTEL=0).returncode == 0 and "BASH_MAX_TIMEOUT_MS=86400000\n" in stubs.env("claude") + "\n"   # not part of the OTel opt-out
 
 
 def test_a_human_session_keeps_its_own_mcp_servers(run, stubs, repo):
@@ -190,7 +194,8 @@ def declaring(repo, local="FEATURE_SESSIONS=1\n"):
 
 
 @pytest.mark.parametrize("sentinel", [FEATURE, ["=".join(FEATURE)]])
-def test_a_declared_feature_launch_gets_the_universal_rules_and_the_pretooluse_guards_only(run, stubs, repo, sentinel):
+def test_a_declared_feature_launch_gets_the_universal_rules_and_the_pretooluse_guards_only(run, stubs, repo, sentinel, monkeypatch):
+    monkeypatch.delenv("BASH_MAX_TIMEOUT_MS", raising=False)
     tk = declaring(repo, "FEATURE_SESSIONS=1\nCLAUDE_ACCOUNTS=max client\n")
     (tk / "toolkit-version").write_text("abcdef012345\n")
     r = run([SPOKE, "--add-dir", "/data", *sentinel, "-p", "x"], cwd=repo.root)
@@ -203,6 +208,7 @@ def test_a_declared_feature_launch_gets_the_universal_rules_and_the_pretooluse_g
         "claudeMdExcludes": [f"**/.claude/rules/ai-toolkit/{n}.md" for n in ("agent-orchestration", "operational-gotchas")]}
     env = stubs.env("claude")
     assert "OTEL_RESOURCE_ATTRIBUTES=role=feature,repo=origin,toolkit_version=abcdef012345,account=max\n" in env + "\n" and f"AI_TOOLKIT_DIR={tk}\n" in env
+    assert "BASH_MAX_TIMEOUT_MS" not in env   # #612: a feature session keeps Claude Code's own maximum
     assert run([SPOKE, "-p"], cwd=repo.root).returncode == 0   # the opt-in alone declares nothing: the full framework
     assert stubs.calls("claude")[-1] == ["--settings", COORD_SETTINGS(tk), "-p"] and "role=coordinator," in stubs.env("claude")
 
