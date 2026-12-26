@@ -122,7 +122,9 @@ Gate: plan
 ```
 
 Add a caller-supplied `Tracker: <KEY>` line to the footer of an issue filed to this repo, and never to one filed
-upstream: a host project's ticket key must not leak into the toolkit's tracker.
+upstream. The toolkit's tracker is public: the title, body and any comment of an upstream issue call the host only
+"a host project" and carry no organisation, repository, branch name, ticket, person or log excerpt from it.
+The toolkit's own paths, commands and messages stay: the fix needs them.
 
 ## Phase 6: Labels
 
