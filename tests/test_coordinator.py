@@ -11,12 +11,18 @@ from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
+import conftest
 import pytest
-from conftest import STUB, STUB_TEE, V2, git
+from conftest import V2, git
 
 CO = str(V2 / "scripts/coordinator.sh")
 SHAPES = json.loads((Path(__file__).parent / "fixtures/orca-escalations.json").read_text())   # #611: sanitized escalations as Orca sends them, one per known shape, and one invented (`unknown`)
 EMPTY = json.dumps({"result": {"messages": [], "deliveryId": None}})
+# #621: the background routing calls the stubs while the loop does, so a record goes to calls.log in one write (conftest's STUB appends it piece by piece: two records mix)
+PIECES = r'''{ printf '%s' "$n"; for a in "$@"; do printf '\037%s' "$a"; done; echo; } >> "$d/calls.log"'''
+ONE_WRITE = r'''line=$n; for a in "$@"; do line+=$'\037'$a; done; printf '%s\n' "$line" >> "$d/calls.log"'''
+assert PIECES in conftest.STUB and PIECES in conftest.STUB_TEE
+STUB, STUB_TEE = (s.replace(PIECES, ONE_WRITE) for s in (conftest.STUB, conftest.STUB_TEE))
 
 
 def key(name, a1="", a2=""):   # the stub's reply key for `name a1 a2`
@@ -57,6 +63,8 @@ def C(stubs, repo, run, tmp_path, monkeypatch, link_script):
     (tmp_path / "1-x").mkdir()   # a plain directory: only the cleanup of a closed issue runs git in it, and those tests take the `worktree` fixture
     for n in ("dispatch.sh", "land.sh", "answer.sh"):   # sub-commands are stubs that also record their stdin
         link_script(cmds / n, STUB_TEE)
+    for n in ("orca", "gh"):
+        link_script(tmp_path / "stubs/bin" / n, STUB)
     link_script(tmp_path / "stubs/bin/claude", STUB_TEE)   # the post-land triage prompt goes on its stdin
     link_script(tmp_path / "stubs/bin/curl", CURL)   # the webhook POST of an away loop
     link_script(cmds / "otel.sh", STUB)   # healthy unless a test replies otherwise: no test starts the real otel.sh (docker)
@@ -128,9 +136,9 @@ def C(stubs, repo, run, tmp_path, monkeypatch, link_script):
     workers(row())
     mail()
 
-    def go(*args, run_id="run_t", co=CO, **env):
+    def go(*args, run_id="run_t", co=CO, sh="bash", **env):
         cmd_env = {f"{n.split('.')[0].upper()}_CMD": cmds / n for n in ("dispatch.sh", "land.sh", "answer.sh", "otel.sh")}
-        return run(["bash", co, *(["--run", run_id] if run_id else []), "--session", "term_s", *args], cwd=repo.root,
+        return run([sh, co, *(["--run", run_id] if run_id else []), "--session", "term_s", *args], cwd=repo.root,
                    **{"ORCA_TERMINAL_HANDLE": "term_c", "AI_TOOLKIT_POLL": 0, "COORD_MAX_TICKS": 1, "COORD_WAIT_SLICE_MS": 300000, "AITK_STATE_DIR": tmp_path / "state", **cmd_env, **env})   # the check stub returns at once: one slice is the whole wait
 
     def trail():   # [("orca orchestration check ack", argv), ("gh issue edit", argv), ("land.sh", argv)...] in call order
@@ -580,7 +588,7 @@ def test_a_successful_worker_is_landed_with_review_and_one_delivery_is_acked_onc
     else:
         C.stubs.reply("claude", "filed #9\n", rc=crc)
     C.mail([msg("question", "msg_q", question="q"), {**msg("worker_done", "msg_d", outcome="succeeded"), "body": body}])
-    r = C.go(TRIAGE_TIMEOUT=1)
+    r = C.go(TRIAGE_TIMEOUT=1, sh="/bin/bash")   # macOS's own 3.2 (#526), where a background function's shell is replaced by the first `command` it reaches
     assert C.stubs.calls("land.sh") == [["--review", "1"]] and len(C.calls("orca orchestration check ack")) == 1
     assert r.returncode == 0 and "#1 landed" in r.stdout and "not fully handled" not in r.stderr   # the land reads the same whatever the routing did
     assert "msg_q" in C.calls("gh issue comment")[0][-1] and C.calls("orca worktree set")   # the unreplied question is flagged for the human
