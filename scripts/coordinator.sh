@@ -2,7 +2,7 @@
 # coordinator.sh [--run R] [--answer auto|attended|away|human] [--cap N] [--until HH:MM] [--drain] [--status] | --position | --run R --stop | --run R --close-after-attach <id> <transcript>: the Run loop (06 section 4,
 # "The coordinator"). One foreground process in an Orca terminal on the main checkout, the single consumer of ONE Run
 # (--run re-binds it with run-use; none creates one). Loop: fill slots to --cap (dispatch.sh) -> check --wait -> route each message
-# -> ack the delivery. question: answer.sh (auto) or the human, who types the answer on this terminal; worker_done succeeded: land.sh
+# -> ack the delivery. The wait (COORD_WAIT_MS, 300 s; COORD_WAIT_PENDING_MS, 30 s while a question is open) runs in slices of COORD_WAIT_SLICE_MS (10 s): a new --dispatch request ends it at the next slice. An empty wait is a whole one without a message. question: answer.sh (auto) or the human, who types the answer on this terminal; worker_done succeeded: land.sh
 # --review inline (lands are serialized by construction); a rejected review, red CI or a conflict goes back to the SAME worker for a
 # bounded number of rounds, then the issue is labelled blocked; worker_done failed: blocked. An escalation is a failure only as a usage-limit stop, or when Orca's row shows the worker dead; any other is one log line (one the worker typed itself is also commented on the issue) and is left to the permission relay and the sweep. Every 2nd empty wait (COORD_SWEEP_EVERY,
 # ~10 min): a sweep of the workers that died or went idle without worker_done: one relaunch, then blocked. Idle = silent (no terminal output, heartbeat or
@@ -67,7 +67,8 @@ if [ "$dreq" = 1 ]; then   # a dispatch request: <issue> = its one-line message 
   printf '%s\n' "$dreq_text" > "$d/.$dreq_n.tmp" && mv "$d/.$dreq_n.tmp" "$d/$dreq_n"
   echo "dispatch request for #$dreq_n queued: the loop starts it at its next wake, or --status says why not"; exit 0
 fi
-COORD_IDLE_MIN="${COORD_IDLE_MIN:-21}"
+COORD_IDLE_MIN="${COORD_IDLE_MIN:-21}"; slice_ms="${COORD_WAIT_SLICE_MS:-10000}"
+[[ $slice_ms =~ ^[1-9][0-9]*$ ]] || usage_exit "COORD_WAIT_SLICE_MS takes a positive number of milliseconds, not '$slice_ms'"   # 0 would never use the wait up
 DISPATCH_CMD="${DISPATCH_CMD:-$here/dispatch.sh}"; LAND_CMD="${LAND_CMD:-$here/land.sh}"; ANSWER_CMD="${ANSWER_CMD:-$here/answer.sh}"
 telemetry() {   # #538: otel.sh status once (OTEL_CMD, else the toolkit's own, else TOOLKIT_DIR's: hosts have no copy). Prints the state and fails when the collector is down or degraded; silent and 0 when up, opted out (AI_TOOLKIT_OTEL=0) or no otel.sh. Never starts, stops or retries anything
   local c="${OTEL_CMD:-}" o rc=0; [ "${AI_TOOLKIT_OTEL:-1}" != 0 ] || return 0
@@ -651,6 +652,11 @@ named() {   # the queued dispatch requests (coordinator.sh --dispatch), ahead of
     printf '%s\n%s\n' "$spec" "$why" > "$f"
   done
 }
+unread_request() {   # a dispatch request named() has not looked at: no reason on its line 2
+  local f
+  for f in "$sd/requests"/*; do [ ! -f "$f" ] || [ -n "$(sed -n 2p "$f")" ] || return 0; done
+  return 1
+}
 fill() {   # dispatch ready issues until $cap workers are live; ready=0 once --next finds nothing
   local live n rc i out nd=0; ready=1
   if multi_account && ! free_account "$run" > /dev/null; then [ -n "${acc_wait:-}" ] || log "every account of CLAUDE_ACCOUNTS (${CLAUDE_ACCOUNTS}) is exhausted (usage limit): nothing is dispatched until a reset (a wrong record: rm $sd/exhausted/*)"; acc_wait=1; return 0; fi
@@ -795,14 +801,22 @@ while :; do
   autosync; fill
   if [ "$drain" = 1 ] && [ "$ready" = 0 ] && [ "$(wl | nlive)" = 0 ]; then log "drained"; event drained; break; fi
   drain_replies
-  rc=0; wait_ms="${COORD_WAIT_MS:-300000}"   # 30 s while a question waits for the human: its reply is picked up soon
+  rc=0; woken=0; wait_ms="${COORD_WAIT_MS:-300000}"   # 30 s while a question waits for the human: its reply is picked up soon
   [ "$(pending '| .open | length')" -eq 0 ] 2> /dev/null || wait_ms="${COORD_WAIT_PENDING_MS:-30000}"
-  out="$(orca_json orchestration check --run "$run" --terminal "$H" --wait --types question,worker_done,escalation --timeout-ms "$wait_ms" --full 2> "$errf")" || rc=$?
-  case "$out$(< "$errf")" in *consumer_fenced*) yield fenced ;; esac
-  msgs="$(jq -c '.result.messages[]?' <<< "$out" 2> /dev/null)" || msgs=""
+  while :; do   # one check a slice, never a killed one: a consuming check marks its batch handled
+    t=$((wait_ms < slice_ms ? wait_ms : slice_ms)); wait_ms=$((wait_ms - t))
+    out="$(orca_json orchestration check --run "$run" --terminal "$H" --wait --types question,worker_done,escalation --timeout-ms "$t" --full 2> "$errf")" || rc=$?
+    case "$out$(< "$errf")" in *consumer_fenced*) yield fenced ;; esac
+    msgs="$(jq -c '.result.messages[]?' <<< "$out" 2> /dev/null)" || msgs=""
+    [ -z "$msgs" ] && [ "$rc" = 0 ] && [ "$wait_ms" -gt 0 ] || break
+    # Looked at only after a slice, and not while every account is exhausted: fill cannot reach named() then, so every wait would end early and no sweep would run.
+    [ -n "${acc_wait:-}" ] || ! unread_request || { woken=1; break; }
+  done
   if [ -z "$msgs" ]; then
-    empties=$((empties + 1)); [ "$rc" = 0 ] || sleep "${AI_TOOLKIT_POLL:-3}"
-    [ $((empties % ${COORD_SWEEP_EVERY:-2})) -ne 0 ] || { closed_sweep; sweep; pr_sweep; bdirty=1; }
+    if [ "$woken" = 0 ]; then   # a wait ended for a request is no empty wait: the sweeps keep their pace
+      empties=$((empties + 1)); [ "$rc" = 0 ] || sleep "${AI_TOOLKIT_POLL:-3}"
+      [ $((empties % ${COORD_SWEEP_EVERY:-2})) -ne 0 ] || { closed_sweep; sweep; pr_sweep; bdirty=1; }
+    fi
     notify_queue; continue
   fi
   # fd 3, not stdin: a handler that reads stdin (claude -p, ssh) must not swallow the rest of the batch.
