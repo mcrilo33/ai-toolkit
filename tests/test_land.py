@@ -36,6 +36,11 @@ esac
 exec gh "$@"
 """
 DISPATCH = ["workflow", "run", "ci.yml", "--ref", BRANCH]
+SLOW_GIT = """#!/bin/sh
+# diff-tree answers late, so a hook that exits without reading it is gone by the time git writes (#619); DIFF_TREE_FAIL makes it fail instead
+case " $* " in *" diff-tree "*) sleep 0.3; [ -z "$DIFF_TREE_FAIL" ] || exit 128 ;; esac
+exec "$REAL_GIT" "$@"
+"""
 NO_WORKFLOW_GH = """#!/bin/sh
 case "$*" in "run list "*--workflow*) echo "HTTP 404: workflow ci.yml not found on the default branch" >&2; exit 1 ;; esac
 exec gh "$@"
@@ -548,6 +553,12 @@ def test_review_runs_first_and_a_non_approval_exits_3(L, tmp_path, link_script):
     assert reviewed == ("gh", "review", "9", L.tip) and L.trail()[n + 3][4] == L.tip and main_sha(L) == L.tip
 
 
+def slow_git(L, link_script):   # the env of a land whose git is SLOW_GIT
+    (L.tmp / "slow").mkdir(exist_ok=True)
+    link_script(L.tmp / "slow/git", SLOW_GIT)
+    return {"PATH": f"{L.tmp / 'slow'}:{os.environ['PATH']}", "REAL_GIT": shutil.which("git")}
+
+
 @pytest.mark.parametrize("msg", ["feat: green #9", "Merge sneaky #9"])   # a single-parent commit titled Merge is no merge
 def test_a_non_test_commit_that_changes_a_test_file_is_refused_before_the_review(L, tmp_path, link_script, msg):
     commit(L.wt, "tests/test_a.py", msg=msg, push=BRANCH)
@@ -556,18 +567,25 @@ def test_a_non_test_commit_that_changes_a_test_file_is_refused_before_the_review
     assert r.returncode == 2 and msg in r.stderr and "tests/test_a.py" in r.stderr and "test(<scope>)" in r.stderr, r.stderr
     assert not [t for t in L.trail() if t[:2] in (("gh", "review"), ("gh", "run"))]
     no_side_effects(L, before)
+    if msg[0] == "f":   # a diff-tree that fails is no "no file changed", and says why it stops
+        r = L.go("--review", "9", REVIEW_CMD=review_script(tmp_path, link_script), DIFF_TREE_FAIL="1", **slow_git(L, link_script))
+        assert r.returncode == 1 and "diff-tree failed" in r.stderr and git(L.wt, "rev-parse", "HEAD") in r.stderr, r.stderr
+        assert not [t for t in L.trail() if t[:2] in (("gh", "review"), ("gh", "run"))]
+        no_side_effects(L, before)
     if msg[0] == "f":   # a host that sets TEST_PATHS nowhere is told the check is off
         (L.tmp / "bare.env").write_text("BASE_BRANCH=main\n")
         r = L.go("9", AI_TOOLKIT_ENV=str(L.tmp / "bare.env"))
         assert r.returncode == 0 and "TEST_PATHS is set nowhere" in r.stderr, r.stderr
 
 
-def test_red_test_then_green_feat_lands_and_a_test_change_commit_lands_with_a_warning(L):
+@pytest.mark.parametrize("env", [{}, {"TEST_PATHS": ""}], ids=["check-on", "check-off"])   # each leaves a commit the hook accepts without reading stdin
+def test_red_test_then_green_feat_lands_and_a_test_change_commit_lands_with_a_warning(L, link_script, env):
     commit(L.wt, "tests/test_a.py", msg="test(a): red #9")
     commit(L.wt, "src/a.py", msg="feat(a): green #9")
     commit(L.wt, "tests/test_b.py", msg="refactor: rename #9\n\nTest-Change: rename", push=BRANCH)
-    r = L.go("9")
-    assert r.returncode == 0 and "Test-Change commit touches test files: tests/test_b.py" in r.stderr, r.stderr
+    r = L.go("9", **slow_git(L, link_script), **env)
+    assert r.returncode == 0 and "refused" not in r.stderr, r.stderr
+    assert ("Test-Change commit touches test files: tests/test_b.py" in r.stderr) == (not env), r.stderr
     assert {"src/a.py", "tests/test_a.py", "tests/test_b.py"} <= set(git(L.origin, "ls-tree", "--name-only", "-r", "main").split())
 
 
