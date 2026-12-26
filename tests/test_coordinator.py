@@ -131,7 +131,7 @@ def C(stubs, repo, run, tmp_path, monkeypatch, link_script):
     def go(*args, run_id="run_t", co=CO, **env):
         cmd_env = {f"{n.split('.')[0].upper()}_CMD": cmds / n for n in ("dispatch.sh", "land.sh", "answer.sh", "otel.sh")}
         return run(["bash", co, *(["--run", run_id] if run_id else []), "--session", "term_s", *args], cwd=repo.root,
-                   **{"ORCA_TERMINAL_HANDLE": "term_c", "AI_TOOLKIT_POLL": 0, "COORD_MAX_TICKS": 1, "AITK_STATE_DIR": tmp_path / "state", **cmd_env, **env})
+                   **{"ORCA_TERMINAL_HANDLE": "term_c", "AI_TOOLKIT_POLL": 0, "COORD_MAX_TICKS": 1, "COORD_WAIT_SLICE_MS": 300000, "AITK_STATE_DIR": tmp_path / "state", **cmd_env, **env})   # the check stub returns at once: one slice is the whole wait
 
     def trail():   # [("orca orchestration check ack", argv), ("gh issue edit", argv), ("land.sh", argv)...] in call order
         rows = (Path(os.environ["STUB_DIR"]) / "calls.log").read_text().splitlines()
@@ -436,11 +436,51 @@ def test_worker_list_is_read_page_by_page_so_rounds_survive_more_than_a_page_of_
     assert [a[0] for a in C.stubs.calls("dispatch.sh")].count("--address") == 1   # ctx_1 sits on page 2; the 2 rows count as one spent round
 
 
-@pytest.mark.parametrize("open_ids, ms", [([], "300000"), (["msg_q"], "30000")])
-def test_the_wait_is_30_s_while_a_human_question_is_pending_and_300_s_otherwise(C, open_ids, ms):
-    C.inbox(open_ids)
-    C.go()
-    assert arg(C.calls("orca orchestration check")[0], "--timeout-ms") == ms
+QUEUES_IN_THE_WAIT = STUB.replace("n=${0##*/}", """n=${0##*/}; [[ " $* " != *" --wait "* || ! -f $STUB_DIR/queue ]] || { IFS= read -r to < "$STUB_DIR/queue"; rm "$STUB_DIR/queue"; echo > "$to"; }""", 1)   # the first wait queues a plain dispatch request, as --dispatch would while the loop waits
+WAITS = {   # (the case's settings, the --timeout-ms of every wait, the sweeps: one per full wait without a message)
+    "idle": ({}, ["300000"], 1),
+    "question-open": ({"open": ["msg_q"]}, ["30000"], 1),
+    "default-slice": ({"open": ["msg_q"], "slice": ""}, ["10000"] * 3, 1),
+    "refused-requests-do-not-end-it": ({"slice": "200000", "requests": {"7": "\ndispatch failed: boom\n", "8": "\nwaiting: for a free slot (cap 0)\n"}, "args": ("--cap", "0")}, ["200000", "100000"], 1),
+    "every-account-exhausted": ({"slice": "100000", "requests": {"7": "\n"}, "exhausted": True}, ["100000"] * 3, 1),
+    "request-queued-during-it": ({"slice": "100000", "queue": "7", "ticks": 2}, ["100000"] * 4, 1),   # one slice, then the next pass's full wait
+    "message": ({"slice": "100000", "mail": [msg("escalation")]}, ["100000"], 0),
+    "failed-check": ({"slice": "100000", "rc": 1}, ["100000"], 1),
+}
+
+
+@pytest.mark.parametrize("case, waits, sweeps", WAITS.values(), ids=WAITS)
+def test_the_wait_is_30_s_while_a_human_question_is_pending_and_300_s_otherwise(C, case, waits, sweeps, tmp_path, link_script):
+    C.inbox(case.get("open", ()))
+    C.stubs.reply("gh.issue_view", issue_json())
+    spool = tmp_path / "state/run_t"
+    (spool / "requests").mkdir(parents=True, exist_ok=True)
+    for n, text in case.get("requests", {}).items():
+        (spool / "requests" / n).write_text(text)
+    env = {"COORD_SWEEP_EVERY": 1, "COORD_MAX_TICKS": case.get("ticks", 1), "COORD_WAIT_SLICE_MS": case.get("slice", 300000)}
+    if case.get("exhausted"):
+        (spool / "exhausted").mkdir()
+        for account in ("client", "max"):
+            (spool / "exhausted" / account).write_text(f"{int(time.time()) + 3600}\n")
+        env["CLAUDE_ACCOUNTS"] = "client max"
+    if "queue" in case:
+        link_script(tmp_path / "stubs/bin/orca", QUEUES_IN_THE_WAIT)
+        (tmp_path / "stubs/queue").write_text(f"{spool / 'requests' / case['queue']}\n")
+    if "mail" in case:
+        C.mail(case["mail"])
+    if "rc" in case:
+        C.stubs.reply("orca.orchestration_check", "boom", rc=case["rc"])
+    r = C.go(*case.get("args", ()), **env)
+    assert r.returncode == 0, r.stderr
+    assert [arg(a, "--timeout-ms") for a in C.calls("orca orchestration check") if "--wait" in a] == waits
+    assert sum(arg(a, "--state") == "closed" for a in C.calls("gh issue list") if "--state" in a) == sweeps   # closed_sweep's own query
+    assert (["--next", "7"] in C.stubs.calls("dispatch.sh")) == ("queue" in case)
+
+
+@pytest.mark.parametrize("slice_ms", ["0", "10s"])
+def test_a_wait_slice_that_is_not_a_positive_number_is_refused_before_any_wait(C, slice_ms):   # 0 would never use the wait up: the loop would spin
+    r = C.go(COORD_WAIT_SLICE_MS=slice_ms)
+    assert r.returncode == 2 and "COORD_WAIT_SLICE_MS" in r.stderr and not C.stubs.calls("dispatch.sh")
 
 
 def test_a_pending_human_question_does_not_stop_dispatch_or_land(C):
