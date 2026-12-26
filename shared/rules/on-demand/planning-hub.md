@@ -23,7 +23,7 @@ own branch, driven by its own agent. The hub thinks, decides, decomposes, dispat
 - **Answer**: a PLAN gate arrives as an Orca question; reply `approve`, `approve with: <change>` or `revise: …` (which one: `afk-answering`, Choosing the reply; or let `answer.sh` do it).
 - **Revise in place**: to change the design of an in-flight issue, edit the issue and send the worker the change (a `revise:` reply to its gate, or `dispatch.sh --address`); never open a new issue for the same work. A new issue is for different work.
 - **Permission prompts**: a worker's tool-permission prompt is relayed to the Run (`permission-relay` hook) as a `PERMISSION REQUEST` question: the coordinate skill shows it to the user and replies `allow` or `deny` on their word only; the auto loop denies it.
-- **Review and land**: `land.sh <n>` after the independent review and green CI. The hub never merges by hand
+- **Review and land**: `land.sh <n>` runs the independent review itself, then needs green CI. The hub never merges by hand
   past a red review or red CI.
 - **Watch suite time**: when reporting a land, also report each CI leg's job duration and the slowest test's duration (the CI log lists the slowest tests per leg).
   If the slowest leg passes 3 minutes (unless the project says otherwise), raise a review of the suite's slowest tests with the user.
