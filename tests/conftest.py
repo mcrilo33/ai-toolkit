@@ -82,7 +82,9 @@ def pytest_terminal_summary(terminalreporter):   # each CI leg shows its margin:
 
 @pytest.fixture(autouse=True)
 def isolated_env(monkeypatch, tmp_path):
-    for k in [k for k in os.environ if k.startswith(("GIT_", "OTEL_", "ORCA_", "CLAUDE_CODE_", "AI_TOOLKIT_"))]:
+    inherited = ("GIT_", "OTEL_", "ORCA_", "CLAUDE_CODE_", "AI_TOOLKIT_", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_", "CLAUDE_ACCOUNTS", "ANTHROPIC_")
+    secret = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIALS", "_PWD", "_PAT", "_AUTH")  # a stub writes its env to a file that tests assert on: a failure would print it
+    for k in [k for k in os.environ if k.startswith(inherited) or k.upper().endswith(secret)]:
         monkeypatch.delenv(k)
     monkeypatch.delenv("CLAUDE_REAL", raising=False)
     monkeypatch.delenv("NOTIFY_WEBHOOK_URL", raising=False)  # a developer's own webhook must not turn a test loop into `away`

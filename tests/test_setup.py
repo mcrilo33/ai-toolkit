@@ -184,7 +184,7 @@ def test_archive_copies_the_worktree_tmp_entries_and_orca_yaml_points_at_real_sc
     assert [(V2 / s).is_file() for s in re.findall(r"(?:setup|archive): \./(\S+)", text)] == [True, True]
 
 
-def test_setup_reads_the_gh_override_from_the_local_env_file(run, repo, tmp_path, link_script):
+def test_setup_reads_the_gh_override_from_the_local_env_file(run, repo, stubs, tmp_path, link_script):
     alt = link_script(tmp_path / "alt-gh", '#!/bin/sh\necho \'{"number":12,"title":"Via alt","body":""}\'\n')
     (repo.root / ".ai-toolkit").mkdir()
     (repo.root / ".ai-toolkit/ai-toolkit.local.env").write_text(f"AI_TOOLKIT_GH={alt}\n")
