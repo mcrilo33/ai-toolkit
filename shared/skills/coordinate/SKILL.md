@@ -36,7 +36,7 @@ In a chat session, say once in the start report that a decision makes a sound on
 # attended: the loop types one line into THIS session's terminal when a decision arrives
 orca terminal create --worktree path:$PWD --title coordinator \
   --command "bash .ai-toolkit/scripts/coordinator.sh [--run <run>] --answer attended --session $ORCA_TERMINAL_HANDLE [--until HH:MM] [--cap N]"
-# attended, chat session: no --session (its warning is expected), then arm the watcher: ONE Bash call with run_in_background and timeout: 7200000 (the background maximum)
+# attended, chat session: no --session (its warning is expected), then arm the watcher: ONE Bash call with run_in_background and timeout: 86400000 (24 h; a Bash tool that names a lower background maximum: that one)
 orca terminal create --worktree path:$PWD --title coordinator --command "bash .ai-toolkit/scripts/coordinator.sh [--run <run>] --answer attended [--cap N]"
 .ai-toolkit/scripts/coordinator.sh --run <run> --wait [--seen '<ids still waiting>']   # exits 0 printing the id of a new decision first, else `info: <event>`, each followed by an `i:<n>` line (the `info:` paragraph of The queue); a `context:` line may follow (**Handover**); polls every COORD_WATCH_SEC (5) s
 # away: no --session, no --wait watcher; refused without NOTIFY_WEBHOOK_URL
@@ -104,7 +104,7 @@ Only on the user's explicit word. Stop the running loop, then start the other on
 .ai-toolkit/scripts/coordinator.sh --stop --run <run>
 ```
 
-This terminal (from a chat session, a `coordinator-stop` terminal it opens) takes the Run (Orca fences the loop, which exits 0 with "taken back by") and the command waits until the loop is gone; exit 1 = still finishing a step (a land): run it again until it exits 0. A land takes minutes, longer than a foreground Bash call lives: from either kind of session run `--stop` as ONE Bash call with `run_in_background` and `timeout: 7200000` (as Start arms `--wait`), and read its exit when the call returns. Never start the other loop before it exits 0: the first may be mid-land and a second land would race it.
+This terminal (from a chat session, a `coordinator-stop` terminal it opens) takes the Run (Orca fences the loop, which exits 0 with "taken back by") and the command waits until the loop is gone; exit 1 = still finishing a step (a land): run it again until it exits 0. A land takes minutes, longer than a foreground Bash call lives: from either kind of session run `--stop` as ONE Bash call with `run_in_background` and `timeout: 7200000`, and read its exit when the call returns. Never start the other loop before it exits 0: the first may be mid-land and a second land would race it.
 Nothing is lost: state lives in Orca, git and the issue labels, live workers keep running, and the new loop replays what the old one left unacked. Going back to attended after auto, summarize from "What landed" since the switch time, blocked issues first.
 
 ## Handover

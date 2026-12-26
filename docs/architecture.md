@@ -43,6 +43,7 @@ it, so claude never sees it). Nothing declared means cycle.
 | Rules | all | all but `agent-orchestration` and `operational-gotchas` (`CYCLE_RULES` in `bin/claude-spoke`, left out with `claudeMdExcludes` in the inline `--settings`) |
 | Guard file hooks | all | PreToolUse only: `push-guard`, `danger-guard` (with `judge`), `secrets-scan` |
 | Remote Control and notifications | worker: both off; coordinator or hub: Remote Control on | not set: the user's own settings |
+| Longest Bash `timeout` (`BASH_MAX_TIMEOUT_MS`) | coordinator or hub: 24 h, foreground calls too, so the chat's `--wait` watcher wakes it once a day when idle (#612); worker: Claude Code's own | not set |
 | MCP servers | worker: the toolkit's list; coordinator or hub: the user's own | the user's own |
 | OTel | `spoke_run_id`, or `role=coordinator` | `role=feature` |
 

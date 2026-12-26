@@ -5,6 +5,7 @@
 # Privacy: with the OTEL_LOG_* opt-ins below, the raw JSONL the collector keeps (AITK_OTEL_RAW_DIR, 1.1 GB / 30 days) holds prompts and tool output in plaintext,
 # a coordinator's too, which include the human's own messages. Remote Control is split the same way as the notifications: off for a worker, on for the coordinator. In an unsynced project it is a plain claude, so it is safe to point Orca's agentCmdOverrides.claude at it.
 # AI_TOOLKIT_OTEL=0 opts out of the OTel. No auth header on the OTel exporter.
+# A coordinator or hub session also gets BASH_MAX_TIMEOUT_MS=86400000 unless the caller set it (#612), so its --wait watcher lasts 24 h; a worker keeps Claude Code's maximum, so a stuck command there still ends.
 # Feature sessions (#579): a host's own automation or chat doing product work, as opposed to a cycle session (coordinator, spoke, review, land). A launch declares itself with --add-dir ai-toolkit-feature (a form Orca's per-automation arguments accept),
 # in a project that opted in (FEATURE_SESSIONS=1). It keeps the PreToolUse guards, does not load CYCLE_RULES, gets no Remote Control or notification value and is tagged role=feature. A spoke or linked worktree is refused. Nothing declared = everything above.
 # Claude account (#556): the project's CLAUDE_ACCOUNTS (per machine, ai-toolkit.local.env) lists the accounts it may use, the first being the default; --account <name> picks another listed one (the loop names it on a worker's launch line).
@@ -55,7 +56,7 @@ if [ -f "$tk/claude-settings.json" ]; then
   # and only the PreToolUse guards; claudeMdExcludes takes the cycle rules out of this one session (Claude Code adds it to the project's own list)
   if [ -n "$feature" ]; then s="$(jq -c --arg r "$CYCLE_RULES" '.hooks |= {PreToolUse} | . + {claudeMdExcludes: [$r | split(" ")[] | "**/.claude/rules/ai-toolkit/\(.).md"]}' "$s")"
   elif [ -s "$top/.ai-toolkit/spoke-run-id" ]; then s="$(jq -c '. + {preferredNotifChannel: "notifications_disabled", remoteControlAtStartup: false}' "$s")"
-  else s="$(jq -c '. + {remoteControlAtStartup: true}' "$s")"; fi
+  else s="$(jq -c '. + {remoteControlAtStartup: true}' "$s")"; export BASH_MAX_TIMEOUT_MS="${BASH_MAX_TIMEOUT_MS:-86400000}"; fi
   set -- --settings "$s" "$@"
 elif [ -s "$top/.ai-toolkit/spoke-run-id" ]; then die "no $tk/claude-settings.json: sync ai-toolkit into the main checkout, a worker never starts without its guards"
 else unset AI_TOOLKIT_DIR; fi   # an inherited one would tell /coordinate this session has guards it does not have
