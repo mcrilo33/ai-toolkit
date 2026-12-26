@@ -497,8 +497,8 @@ def test_an_escalation_for_a_worker_orca_does_not_show_dead_is_logged_once_and_b
     lines = [line for line in r.stdout.splitlines() if "escalation" in line]
     assert len(lines) == (0 if row == "unread" else 1)   # the failed read is okread's own warning
     assert row == "unread" or f"#1: worker ctx_1: escalation ({LOGGED[name]}) left to the sweep: {SHAPES[name]['subject']}" in lines[0]
-    comments = [a[-1] for a in C.calls("gh issue comment")]
-    assert comments == ([f"worker ctx_1 escalated, left running: {SHAPES[name]['subject']}\n{SHAPES[name]['body']}"] if name == "worker-blocked" else [])   # a worker's own words reach the human
+    said = [f"worker ctx_1 escalated, left running: {SHAPES[name]['subject']}\n{SHAPES[name]['body']}"] if name == "worker-blocked" else []   # a worker's own words reach the human
+    assert len(C.calls("gh issue comment")) == len(said) and all(c in (Path(os.environ["STUB_DIR"]) / "calls.log").read_text() for c in said)   # the log splits a multi-line argument: the raw text holds it whole
 
 
 @pytest.mark.parametrize("held, name", [(True, "finished"), (False, "finished"),   # the loop handed the plan over (exit 3), or answer.sh approved it: the #488 sequence
