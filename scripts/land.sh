@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# land.sh [--local-gate] [--review] [--dispatch D] [--cleanup-only | --merged] <issue>: land one finished spoke (06 section 4 steps 11-14).
-# LOCAL_GATE=1 (env or local env file) means --local-gate, for callers that pass no flags (the coordinator).
+# land.sh [--local-gate] [--no-review] [--dispatch D] [--cleanup-only | --merged] <issue>: land one finished spoke (06 section 4 steps 11-14).
+# LOCAL_GATE=1 (env or local env file) means --local-gate, for the coordinator, which does not pass that flag.
 # Run it from the main checkout, on BASE_BRANCH. Gate on the EXACT tip that will be merged: CI (`gh run list --commit`)
 # (the per-commit check-runs endpoint when that listing is empty: it can omit a finished run) or, before cutover, --local-gate = $CHECK_CMD in the spoke worktree on the merged tip. Main moved -> merge it on the
 # spoke, push, gate again. Then ff main, push, close the issue, delete the branch, release the worker, remove the worktree.
 # CI_DISPATCH (a workflow file name; empty = CI runs on every branch push): the host CI runs on workflow_dispatch, and land.sh starts it itself, once per tip it gates, when that workflow has no run for the tip.
 # --cleanup-only finishes close/delete/release/rm idempotently for an issue already on main (after exit 6). If the worktree
 # is already gone, name it with --branch <b> [--tip <sha>] (tip defaults to origin/<b>): the landed check stays, worker/worktree steps are skipped.
-# --review is WP2's hook: $REVIEW_CMD (default review.sh) <issue> <tip> must exit 0 on APPROVE; skipped by default until WP2. The review
+# $REVIEW_CMD (default review.sh) <issue> <tip> must exit 0 on APPROVE; only --no-review skips it (--review, the default, stays: older loops pass it). The review
 # judges the exact captured tip, not the branch name; once it returns, origin/<branch> and the spoke HEAD must still be that tip (exit 2
 # otherwise: a sha the worker moved to meanwhile was never reviewed). gate_loop's own merge of origin/<base> stays allowed: it adds only
 # base commits, which are already landed and reviewed (it refuses first if the spoke HEAD is no longer the captured tip).
@@ -40,21 +40,22 @@ here="$(cd "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}." && pwd -P)"
 # shellcheck source=lib.sh
 . "$here/lib.sh"
 load_env
-local_gate="${LOCAL_GATE:-0}"; review=0; co=0; merged=0; disp=""; n=""; branch=""; tip=""; gone=0
+local_gate="${LOCAL_GATE:-0}"; review=1; co=0; merged=0; disp=""; n=""; branch=""; tip=""; gone=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --local-gate) local_gate=1 ;;
     --review) review=1 ;;
+    --no-review) review=0 ;;
     --cleanup-only) co=1 ;;
     --merged) merged=1 ;;
     --dispatch) disp="${2:-}"; shift ;;
     --branch) branch="${2:-}"; shift ;;
     --tip) tip="${2:-}"; shift ;;
     [0-9]*) n="$1" ;;
-    *) usage_exit "usage: land.sh [--local-gate] [--review] [--dispatch D] [--cleanup-only | --merged] <issue>" ;;
+    *) usage_exit "usage: land.sh [--local-gate] [--no-review] [--dispatch D] [--cleanup-only | --merged] <issue>" ;;
   esac; shift
 done
-[ -n "$n" ] || usage_exit "usage: land.sh [--local-gate] [--review] [--dispatch D] [--cleanup-only | --merged] <issue>"
+[ -n "$n" ] || usage_exit "usage: land.sh [--local-gate] [--no-review] [--dispatch D] [--cleanup-only | --merged] <issue>"
 bail() { local rc="$1"; shift; printf '%s: %s\n' "${0##*/}" "$*" >&2; exit "$rc"; }
 resolve_main || usage_exit "LAND_MODE is empty or pr, and pr needs MAIN_BRANCH empty or equal to BASE_BRANCH (LAND_MODE=${LAND_MODE:-}, MAIN_BRANCH=${MAIN_BRANCH:-}, BASE_BRANCH=$BASE_BRANCH)"
 
