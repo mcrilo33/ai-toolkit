@@ -24,7 +24,7 @@ owner_repo() {
 
 V2="$(cd "$AI_TOOLKIT_LIB_DIR/.." && pwd -P)"   # physical paths: the toolkit reached through a symlink is still the toolkit
 SHARED="${AI_TOOLKIT_SHARED:-$V2/shared}"
-[ -d "$SHARED" ] || SHARED="$V2/../shared"   # before cutover shared/ is one level above v2/
+[ -d "$SHARED" ] || SHARED="$V2/../shared"   # in a v2/ layout shared/ is one level above v2/
 unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE   # git's own answer about a checkout, never the environment's
 TARGET="" LOCAL=0 MIGRATE=0 COMMIT=1
 for a in "$@"; do

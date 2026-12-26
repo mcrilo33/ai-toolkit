@@ -1,4 +1,3 @@
-# ai-toolkit v2 (moved to the repo root by cutover.sh; it replaces v1's ignore rules, which hid settings/*).
 # Generated or per-machine, never tracked: sync.sh writes .claude/ and .ai-toolkit/ (incl. ai-toolkit.local.env).
 .claude/
 .ai-toolkit/
