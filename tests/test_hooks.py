@@ -990,7 +990,7 @@ def test_commit_msg_reads_test_paths_from_the_local_env_and_says_when_it_is_set_
     assert r.returncode == 0 and "TEST_PATHS is set nowhere" in r.stderr
 
 
-def test_pre_commit_blocks_the_base_branch_only_in_the_main_checkout(hooked):
+def test_pre_commit_blocks_the_base_branch_only_in_the_main_checkout(hooked, tmp_path):
     root, wt, msg = hooked["root"], hooked["wt"], "chore: x #1"
     r = commit(root, msg)
     assert r.returncode != 0 and "main checkout" in r.stderr
@@ -999,6 +999,14 @@ def test_pre_commit_blocks_the_base_branch_only_in_the_main_checkout(hooked):
     git(root, "checkout", "-q", "-b", "topic")
     assert commit(root, msg).returncode == 0
     assert commit(root, msg, BASE_BRANCH="topic").returncode != 0
+    local = tmp_path / "local.env"
+    local.write_text('SECRET_PROBE=$(exit 1)\nBASE_BRANCH="topic"\n')   # read as text, never sourced
+    r = commit(root, msg, AI_TOOLKIT_LOCAL_ENV=str(local))
+    assert r.returncode != 0 and "no commits on topic" in r.stderr
+    assert commit(root, msg, AI_TOOLKIT_LOCAL_ENV=str(local), BASE_BRANCH="main").returncode == 0   # the environment wins
+    (root / ".ai-toolkit").mkdir(exist_ok=True)
+    (root / ".ai-toolkit/ai-toolkit.local.env").write_text("BASE_BRANCH=topic\n")
+    assert commit(root, msg).returncode != 0   # the default place, in the main checkout
 
 
 def test_pre_commit_allows_the_first_commit_of_a_repo(tmp_path):
