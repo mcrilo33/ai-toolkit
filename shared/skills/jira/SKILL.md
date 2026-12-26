@@ -21,7 +21,7 @@ Nothing runs until a project sets `POST_LAND_CMD` or `POST_DISPATCH_CMD` (`read-
 2. In the project's `.ai-toolkit/ai-toolkit.local.env`:
 
    ```bash
-   JIRA_SITE=rmcbfm.atlassian.net
+   JIRA_SITE=example.atlassian.net
    JIRA_EMAIL=you@example.com
    JIRA_LAND_TRANSITION=
    JIRA_START_TRANSITION=
