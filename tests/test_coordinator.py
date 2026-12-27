@@ -625,7 +625,8 @@ def test_a_successful_worker_is_landed_with_review_and_one_delivery_is_acked_onc
     assert C.stubs.calls("land.sh") == [["--review", "1"]] and len(C.calls("orca orchestration check ack")) == 1
     assert r.returncode == 0 and "#1 landed" in r.stdout and "not fully handled" not in r.stderr   # the land reads the same whatever the routing did
     assert "msg_q" in C.calls("gh issue comment")[0][-1] and C.calls("orca worktree set")   # the unreplied question is flagged for the human
-    in_order(C.kinds(), "orca orchestration reply", "land.sh", "orca orchestration check ack")
+    in_order(C.kinds(), "orca orchestration reply", "land.sh")
+    in_order(C.kinds(), "orca orchestration reply", "orca orchestration check ack")   # the ack no longer waits for the land (#623): the queue file holds the worker_done
     assert len(C.stubs.calls("claude")) == bool(routed)
     if routed:   # one headless session after the land: the findings (three at most), the two scopers to use, nothing else
         in_order(C.kinds(), "land.sh", "claude")
@@ -646,9 +647,16 @@ def test_a_successful_worker_is_landed_with_review_and_one_delivery_is_acked_onc
         assert any("w4" in a[-1] and "w5" in a[-1] for a in C.calls("gh issue comment")[1:])
 
 
-def slow_routing(tmp_path, link_script, done, first=":"):   # a claude that runs `first`, answers once `done` holds (both bash, bounded to 5 s, so a loop that waits for it fails on the order) and records claude_end with the loop's holder file
-    link_script(tmp_path / "stubs/bin/claude", STUB_TEE.replace('k="$1_$2"', f'{first}; for ((i = 0; i < 100; i++)); do {done} && break; sleep 0.05; done; '
-                'printf "claude_end\\037%s\\n" "$(ls "$AITK_STATE_DIR"/run_t/holder.* 2> /dev/null)" >> "$d/calls.log"; k="$1_$2"', 1))
+def slow(tmp_path, link_script, done, first=":", who="claude"):   # a claude (or a land.sh) that runs `first`, answers once `done` holds (both bash, bounded to 5 s, so a loop that waits for it fails on the order) and records <who>_end with the loop's holder file
+    link_script(tmp_path / {"claude": "stubs/bin/claude", "land": "cmds/land.sh"}[who], STUB_TEE.replace('k="$1_$2"', f'{first}; for ((i = 0; i < 100; i++)); do {done} && break; sleep 0.05; done; '
+                f'printf "{who}_end\\037%s\\n" "$(ls "$AITK_STATE_DIR"/run_t/holder.* 2> /dev/null)" >> "$d/calls.log"; k="$1_$2"', 1))
+
+
+SLICED = {"COORD_WAIT_SLICE_MS": 100, "COORD_WAIT_MS": 200, "COORD_WAIT_PENDING_MS": 200}   # short slices: a land that ends wakes the loop
+
+
+def lands(tmp_path):   # the queue of worker_done messages that wait for their land, oldest first
+    return sorted(f.name for f in (tmp_path / "state/run_t/lands").glob("*"))
 
 
 @pytest.mark.parametrize("rc", [0, 1])
@@ -658,9 +666,9 @@ def test_a_slow_routing_holds_back_no_land_or_dispatch_and_its_result_stays_on_i
     C.workers(C.row(), {**C.row("ctx_2", rec=2), "resource": {"worktreeId": f"r::{other}"}})
     C.stubs.reply(key("dispatch.sh", "--next", "--dry-run"), "3\n", n=2)   # an issue is ready at the second wake
     C.stubs.reply("claude", "filed #9\n", rc=rc)
-    slow_routing(tmp_path, link_script, 'grep -q "#2 landed" "$AITK_STATE_DIR/run_t/loop.log"')
+    slow(tmp_path, link_script, 'grep -q "#2 landed" "$AITK_STATE_DIR/run_t/loop.log"')
     C.mail([{**msg("worker_done", "msg_d1", outcome="succeeded"), "body": "DEFERRED: tidy x"}], [msg("worker_done", "msg_d2", outcome="succeeded", dispatchId="ctx_2")])
-    r = C.go(COORD_MAX_TICKS=2)
+    r = C.go(COORD_MAX_TICKS=4, **SLICED)
     kinds = C.kinds()
     assert r.returncode == 0 and len(C.stubs.calls("claude")) == 1 and ["3"] in C.stubs.calls("dispatch.sh")
     assert [i for i, k in enumerate(kinds) if k == "land.sh"][1] < kinds.index("claude_end")   # the dispatch pass and the second land ran while the session did
@@ -671,26 +679,30 @@ def test_a_slow_routing_holds_back_no_land_or_dispatch_and_its_result_stays_on_i
         assert "#1 leftover findings routed:" in r.stdout and "  | filed #9" in r.stdout
 
 
+@pytest.mark.parametrize("who", ["claude", "land"], ids=["routing", "land"])
 @pytest.mark.parametrize("end", ["taken back", "drain"])
-def test_the_loop_ends_only_after_its_running_routing(C, tmp_path, link_script, end):
+def test_the_loop_ends_only_after_its_running_routing(C, tmp_path, link_script, end, who):   # nor before its running land (#623)
     target, after = {"taken back": ("orca.orchestration_run_show", {"run": {"coordinator_handle": "term_x"}}),
                      "drain": ("orca.orchestration_worker_list", {"workers": [C.row(st="completed")]})}[end]
     C.workers(C.row())
-    (tmp_path / "stubs/after").write_text(json.dumps({"result": after}))   # what Orca answers once the routing has started
-    ending = 'grep -q "waiting for the running routing" "$AITK_STATE_DIR/run_t/loop.log"'
-    done = ending if end == "taken back" else f'{{ {ending} || [ "$(grep -c "check.*--wait" "$d/calls.log")" -ge 4 ]; }}'   # drain: the loop keeps waking while the routing runs
-    slow_routing(tmp_path, link_script, done, first=f'mv "$d/after" "$d/{target}"')
+    (tmp_path / "stubs/after").write_text(json.dumps({"result": after}))   # what Orca answers once the slow job has started
+    ending = f'grep -q "waiting for the running {"land" if who == "land" else "routing"}" "$AITK_STATE_DIR/run_t/loop.log"'
+    done = ending if end == "taken back" else f'{{ {ending} || [ "$(grep -c "check.*--wait" "$d/calls.log")" -ge 4 ]; }}'   # drain: the loop keeps waking while the job runs
+    slow(tmp_path, link_script, done, first=f'mv "$d/after" "$d/{target}"', who=who)
     C.stubs.reply("claude", "filed #9\n")
+    C.stubs.reply("land.sh", "WARNING: a.py:3 - x\nlanded #1 in abc\n" if who == "land" else "")
     C.mail([{**msg("worker_done", "msg_d", outcome="succeeded"), "body": "DEFERRED: tidy x"}])
     r = C.go(*(["--drain"] if end == "drain" else []), COORD_MAX_TICKS=50)
     kinds = C.kinds()
     assert r.returncode == 0 and "#1 leftover findings routed:" in r.stdout
-    assert kinds.index("claude_end") < kinds.index("orca terminal close")
-    assert C.calls("claude_end")[0][0].startswith(str(tmp_path / "state/run_t/holder."))   # --stop waits on this file
-    if end == "drain":   # the slots are filled once more before it counts as drained: what the routing filed is not left behind
-        assert "dispatch.sh" in kinds[kinds.index("claude_end"):] and r.stdout.index("leftover findings routed") < r.stdout.index("coordinator: drained")
+    assert kinds.index(f"{who}_end") < kinds.index("orca terminal close")
+    assert C.calls(f"{who}_end")[0][0].startswith(str(tmp_path / "state/run_t/holder."))   # --stop waits on this file
+    assert len(C.stubs.calls("land.sh")) == 1
+    if end == "drain":   # the slots are filled once more before it counts as drained: what the job left is not left behind
+        assert "dispatch.sh" in kinds[kinds.index(f"{who}_end"):] and r.stdout.index("#1 landed") < r.stdout.index("coordinator: drained") and not lands(tmp_path)
     else:
         assert "taken back by term_x" in r.stdout
+        assert lands(tmp_path) == (["000001-1-ctx_1"] if who == "land" else [])   # the new holder gets it, and logs it as already landed
 
 
 @pytest.mark.parametrize("mode", ["human", "attended"])   # attended also tells the session; neither lands
@@ -776,23 +788,102 @@ def test_landed_but_cleanup_incomplete_finishes_once_and_parks_a_still_open_issu
     assert len(C.stubs.calls("claude")) == 1   # landed either way: the review's warning is routed after the cleanup, whatever its result
 
 
-def test_a_land_under_way_is_logged_and_shown_by_status_until_it_returns(C, tmp_path, link_script):   # else a correct land looks like a lost worker_done
-    stub, release, log = tmp_path / "cmds/land.sh", Path(os.environ["STUB_DIR"]) / "release", tmp_path / "state/run_t/loop.log"
-    link_script(stub, '#!/bin/bash\nwhile [ ! -f "$STUB_DIR/release" ]; do sleep 0.05; done\necho "landed #1 in abc"\n')   # a land that blocks until released
-    C.mail([msg("worker_done", outcome="succeeded")])
-    loop = threading.Thread(target=C.go)
+def test_a_land_under_way_is_logged_and_shown_by_status_until_it_returns(C, tmp_path, link_script):   # else a correct land looks like a lost worker_done; and it holds back no gate, reply or dispatch, while a second land waits its turn (#623)
+    other, release, log = str(tmp_path / "2-y"), Path(os.environ["STUB_DIR"]) / "release", tmp_path / "state/run_t/loop.log"
+    link_script(tmp_path / "cmds/land.sh", r"""#!/bin/bash
+d=$STUB_DIR; printf 'land.sh\037%s\037%s\n' "$1" "$2" >> "$d/calls.log"   # a land that blocks until released
+for ((i = 0; i < 100; i++)); do [ -f "$d/release" ] && break; sleep 0.05; done
+printf 'land_end\037%s\n' "$2" >> "$d/calls.log"
+[ "$2" != 1 ] || { echo "BLOCKER: a.py:3 - bug"; exit 3; }
+mv "$d/after" "$d/orca.orchestration_worker_list"; echo "landed #$2 in abc"
+""")
+    C.stubs.reply("orca.worktree_list", json.dumps({"result": {"worktrees": [{"path": C.wt, "linkedIssue": 1, "branch": "refs/heads/1-x"}, {"path": other, "linkedIssue": 2, "branch": "refs/heads/2-y"}]}}))
+    rows = [C.row(st="completed"), {**C.row("ctx_2", rec=2), "resource": {"worktreeId": f"r::{other}"}}]
+    C.workers(*rows)
+    (tmp_path / "stubs/after").write_text(json.dumps({"result": {"workers": [rows[0], {**rows[1], "dispatchStatus": "completed"}]}}))
+    C.stubs.reply("gh.issue_view", issue_json())
+    C.stubs.reply("orca.orchestration_inbox", json.dumps({"result": {"messages": [{**msg("question", "msg_p", question=PQ, dispatchId="ctx_2"), "run_id": "run_t", "thread_id": "msg_p"}]}}))
+    C.stubs.reply(key("dispatch.sh", "--next", "--dry-run"), "3\n", n=2)   # an issue is ready at the second wake
+    C.mail([msg("worker_done", "msg_d1", outcome="succeeded")], [msg("question", "msg_q", question="PLAN?", dispatchId="ctx_2")], [msg("worker_done", "msg_d2", outcome="succeeded", dispatchId="ctx_2")])
+
+    def waits(n):
+        f = tmp_path / f"state/run_t/requests/{n}"
+        return f.exists() and f.read_text().splitlines()[1:] == ["waiting: landing now"]
+
+    def served():   # everything the loop owes others while the first land runs
+        sent = {(arg(a, "--id"), arg(a, "--body")) for a in C.calls("orca orchestration reply")}
+        return {("msg_q", "approve"), ("msg_p", "allow")} <= sent and ["3"] in C.stubs.calls("dispatch.sh") and ["--next", "4"] in C.stubs.calls("dispatch.sh") and waits(1) and waits(2)
+
+    def until(ready):
+        for _ in range(60):   # at most 3 s
+            if ready():
+                return True
+            time.sleep(0.05)
+        return False
+
+    ran = []
+    loop = threading.Thread(target=lambda: ran.append(C.go("--drain", COORD_MAX_TICKS=100, **SLICED)))
     loop.start()
     try:
-        for _ in range(200):   # at most 10 s for the loop to reach the land
-            if log.exists() and "#1: worker_done from ctx_1, landing" in log.read_text():
-                break
-            time.sleep(0.05)
-        assert "#1: worker_done from ctx_1, landing" in log.read_text()
-        assert re.search(r"landing #1 since \d\d:\d\d", C.go("--status", ORCA_TERMINAL_HANDLE="").stdout)   # the loop is mid-land: its dispatch is completed, yet --status says so
+        assert until(lambda: log.exists() and "#1: worker_done from ctx_1, landing" in log.read_text())
+        (tmp_path / "state/run_t/requests").mkdir(parents=True, exist_ok=True)
+        for n, text in ((1, "address: more\n"), (2, "address: more\n"), (4, "\n")):
+            (tmp_path / f"state/run_t/requests/{n}").write_text(text)
+        C.spool("msg_p", "allow")
+        assert until(served)
+        assert re.search(r"landing #1 since \d\d:\d\d\n", C.go("--status", ORCA_TERMINAL_HANDLE="").stdout)   # the loop is mid-land: its dispatch is completed, yet --status says so
+        assert "land_end" not in C.kinds() and len(lands(tmp_path)) == 2   # all of that before the land returned, the second worker_done queued behind it
     finally:
         release.touch()
         loop.join()
-    assert "landing #1" not in C.go("--status", ORCA_TERMINAL_HANDLE="").stdout and not (tmp_path / "state/run_t/landing").exists()
+    assert ran[0].returncode == 0 and "#2 landed" in ran[0].stdout
+    assert [k for k in C.kinds() if k in ("land.sh", "land_end")] == ["land.sh", "land_end"] * 2   # never two at once
+    assert [a[1] for a in C.calls("land.sh")] == ["1", "2"]   # in arrival order
+    again = [a for a in C.stubs.calls("dispatch.sh") if a[0] == "--address"][0]
+    assert "(1) a.py:3 - bug" in again[1] and again[2] == "1"   # the rejected land goes back to its own issue, though issue 2 was handled meanwhile
+    assert "landing #" not in C.go("--status", ORCA_TERMINAL_HANDLE="").stdout and not (tmp_path / "state/run_t/landing").exists() and not lands(tmp_path)
+
+
+@pytest.mark.parametrize("case", ["lands", "closed", "held", "orphan"])
+def test_a_loop_lands_the_worker_done_an_earlier_loop_left_queued(C, tmp_path, case):   # the batch was acked, so the queue file is all that is left of it (#623)
+    (tmp_path / "state/run_t/lands").mkdir(parents=True)
+    (tmp_path / "state/run_t/lands/000001-1-ctx_1").write_text(json.dumps(msg("worker_done", outcome="succeeded")))
+    C.workers(C.row(st="completed"))
+    C.stubs.reply("gh.issue_view", issue_json(state="CLOSED" if case == "closed" else "OPEN", labels=["hold"] if case == "held" else []))
+    C.stubs.reply("land.sh", "landed #1 in abc\n")
+    old = None
+    if case == "orphan":   # the land of a killed loop still runs: no second one until it ends
+        old = subprocess.Popen(["bash", "-c", 'sleep 0.5; echo orphan_end >> "$STUB_DIR/calls.log"', "coordinator.sh"])
+        threading.Thread(target=old.wait).start()   # reaped as soon as it ends, as init would: a zombie still looks alive
+        (tmp_path / "state/run_t/landing").write_text(f"1 ctx_1 12:00 {old.pid}\n")
+    r = C.go("--drain", COORD_MAX_TICKS=50, **SLICED)
+    assert r.returncode == 0 and "coordinator: drained" in r.stdout and not lands(tmp_path)   # not drained while one is queued
+    assert C.stubs.calls("land.sh") == ([["--review", "1"]] if case in ("lands", "orphan") else [])
+    said = {"lands": "#1 landed", "closed": "#1 already landed", "held": "#1: worker_done held (hold label), not landed", "orphan": "#1 landed"}[case]
+    assert said in r.stdout
+    if case == "orphan":
+        in_order(C.kinds(), "orphan_end", "land.sh")
+
+
+@pytest.mark.parametrize("how", ["no status", "hang-up"])
+def test_a_land_job_that_is_killed_is_never_taken_for_a_success(C, tmp_path, link_script, how):   # no status file = a failed land; a closed pane aborts the land, as when it ran in the foreground (#623)
+    kill = 'kill -9 $PPID' if how == "no status" else 'kill -HUP "$(ls "$AITK_STATE_DIR"/run_t/holder.* | sed "s/.*\\.//")"; sleep 4; echo survived >> "$STUB_DIR/calls.log"'
+    link_script(tmp_path / "cmds/land.sh", f'#!/bin/bash\necho $$ > "$STUB_DIR/land.pid"\n{kill}\n')
+    C.mail([msg("worker_done", outcome="succeeded")])
+    r = C.go()
+    if how == "no status":
+        assert r.returncode == 0 and C.blocked() and "#1 landed" not in r.stdout and "before it reported a status" in r.stdout and not lands(tmp_path)
+    else:
+        assert r.returncode == 129 and lands(tmp_path) == ["000001-1-ctx_1"] and not C.calls("gh issue edit")   # the next loop lands it again
+        pid = int((Path(os.environ["STUB_DIR"]) / "land.pid").read_text())
+        for _ in range(40):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
 
 
 SWEEP = {"COORD_MAX_TICKS": 1, "COORD_SWEEP_EVERY": 1}   # the sweep runs after every empty wait here (every 2nd by default, read in the test below): one tick reaches it
@@ -1979,17 +2070,29 @@ def test_a_toolkit_land_that_synced_the_project_itself_re_execs_the_loop_without
     assert r.returncode == 0 and not T.syncs() and (f"toolkit {T.sha} -> " in T.log() and ": re-exec" in T.log()) == execs
 
 
-def test_a_toolkit_update_that_arrives_during_a_routing_is_synced_after_it(T, tmp_path, link_script):
+@pytest.mark.parametrize("who", ["claude", "land"], ids=["routing", "land"])
+def test_a_toolkit_update_that_arrives_during_a_routing_is_synced_after_it(T, tmp_path, link_script, who):   # or during a land (#623): synced before the next queued one starts
     T.stamp.write_text(T.sha + "\n")
-    land = link_script(T.inst.parent / "land_move.sh", '#!/bin/bash\ngit -C "$TK" commit -q --allow-empty -m next; echo "WARNING: a.py:3 - x"\n')   # the toolkit moves under the land
-    link_script(T.tk / "scripts/sync.sh", '#!/bin/bash\necho synced >> "$STUB_DIR/calls.log"; git -C "$TK" rev-parse --short=12 HEAD > "$1/.ai-toolkit/toolkit-version"\n'
-                'echo \'{"result":{"run":{"coordinator_handle":"term_x"}}}\' > "$STUB_DIR/orca.orchestration_run_show"\n')   # the re-exec'd loop finds its Run taken and exits
-    slow_routing(tmp_path, link_script, '[ "$(grep -c "check.*--wait" "$d/calls.log")" -ge 3 ]')   # two more wakes pass while it runs
+    move = 'git -C "$TK" commit -q --allow-empty -m next'
+    taken = "" if who == "land" else 'echo \'{"result":{"run":{"coordinator_handle":"term_x"}}}\' > "$STUB_DIR/orca.orchestration_run_show"\n'   # the re-exec'd loop finds its Run taken and exits
+    link_script(T.tk / "scripts/sync.sh", '#!/bin/bash\necho synced >> "$STUB_DIR/calls.log"; git -C "$TK" rev-parse --short=12 HEAD > "$1/.ai-toolkit/toolkit-version"\n' + taken)
+    env = {"ANSWER_MODEL": "m"}   # the installed copy has no settings file
+    if who == "claude":
+        env["LAND_CMD"] = link_script(T.inst.parent / "land_move.sh", f'#!/bin/bash\n{move}; echo "WARNING: a.py:3 - x"\n')   # the toolkit moves under the land
+        slow(tmp_path, link_script, '[ "$(grep -c "check.*--wait" "$d/calls.log")" -ge 3 ]')   # two more wakes pass while it runs
+        T.C.mail([msg("worker_done", "msg_d", outcome="succeeded")])
+    else:
+        slow(tmp_path, link_script, '[ "$(grep -c "check.*--wait" "$d/calls.log")" -ge 3 ]', first=f'[ -e "$d/moved" ] || {{ touch "$d/moved"; {move}; }}', who="land")
+        T.C.mail([msg("worker_done", "msg_d", outcome="succeeded"), msg("worker_done", "msg_d2", outcome="succeeded", dispatchId="ctx_2")])
+        T.C.workers(T.C.row(), T.C.row("ctx_2", st="completed"))
     T.C.stubs.reply("claude", "filed #9\n")
-    T.C.mail([msg("worker_done", "msg_d", outcome="succeeded")])
-    r = T.go(COORD_MAX_TICKS=50, LAND_CMD=land, ANSWER_MODEL="m")   # the installed copy has no settings file
-    assert r.returncode == 0 and "#1 leftover findings routed:" in r.stdout and ": re-exec" in T.log()
-    assert T.C.kinds().index("claude_end") < T.C.kinds().index("synced")
+    r = T.go(COORD_MAX_TICKS=50 if who == "claude" else 4, **env)
+    kinds = T.C.kinds()
+    assert r.returncode == 0 and ": re-exec" in T.log()
+    if who == "claude":
+        assert "#1 leftover findings routed:" in r.stdout and kinds.index("claude_end") < kinds.index("synced")
+    else:
+        assert [k for k in kinds if k in ("land.sh", "land_end", "synced")] == ["land.sh", "land_end", "synced", "land.sh", "land_end"]
 
 
 def test_a_synced_coordinator_that_does_not_parse_is_not_exec_d_and_warns_once(T, link_script):
