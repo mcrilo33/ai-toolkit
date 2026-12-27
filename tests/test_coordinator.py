@@ -840,7 +840,7 @@ mv "$d/after" "$d/orca.orchestration_worker_list"; echo "landed #$2 in abc"
     assert ran[0].returncode == 0 and "#2 landed" in ran[0].stdout
     assert [k for k in C.kinds() if k in ("land.sh", "land_end")] == ["land.sh", "land_end"] * 2   # never two at once
     assert [a[1] for a in C.calls("land.sh")] == ["1", "2"] and ["1"] not in C.stubs.calls("dispatch.sh")   # in arrival order; never dispatched under its own land
-    again = [a for a in C.stubs.calls("dispatch.sh") if a[0] == "--address"][0]
+    again = next(a for a in C.stubs.calls("dispatch.sh") if a[0] == "--address")
     assert "(1) a.py:3 - bug" in again[1] and again[2] == "1"   # the rejected land goes back to its own issue, though issue 2 was handled meanwhile
     assert "landing #" not in C.go("--status", ORCA_TERMINAL_HANDLE="").stdout and not (tmp_path / "state/run_t/landing").exists() and not lands(tmp_path)
 
@@ -2109,7 +2109,7 @@ def test_a_toolkit_update_that_arrives_during_a_routing_is_synced_after_it(T, tm
     move = 'git -C "$TK" commit -q --allow-empty -m next'
     taken = "" if who == "land" else 'echo \'{"result":{"run":{"coordinator_handle":"term_x"}}}\' > "$STUB_DIR/orca.orchestration_run_show"\n'   # the re-exec'd loop finds its Run taken and exits
     link_script(T.tk / "scripts/sync.sh", '#!/bin/bash\necho synced >> "$STUB_DIR/calls.log"; git -C "$TK" rev-parse --short=12 HEAD > "$1/.ai-toolkit/toolkit-version"\n' + taken)
-    env = {"ANSWER_MODEL": "m"}   # the installed copy has no settings file
+    env: dict = {"ANSWER_MODEL": "m"}   # the installed copy has no settings file
     if who == "claude":
         env["LAND_CMD"] = link_script(T.inst.parent / "land_move.sh", f'#!/bin/bash\n{move}; echo "WARNING: a.py:3 - x"\n')   # the toolkit moves under the land
         slow(tmp_path, link_script, '[ "$(grep -c "check.*--wait" "$d/calls.log")" -ge 3 ]')   # two more wakes pass while it runs
