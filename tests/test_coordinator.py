@@ -890,6 +890,14 @@ def test_a_take_back_routes_the_leftovers_of_the_landed_issue_not_of_the_last_on
     assert r.returncode == 0 and "taken back by term_x" in r.stdout and "#1 leftover findings routed:" in r.stdout and "Issue #1 just landed" in C.stdin("claude")
 
 
+def test_a_worker_done_that_arrives_while_orca_does_not_answer_is_queued_and_landed(C):   # its batch is acked: dropped here, nothing would ever bring it back
+    C.stubs.reply("orca.worktree_list", '{"error":{"code":"runtime_unavailable"}}', rc=1, n=1)
+    C.stubs.reply("land.sh", "landed #1 in abc\n")
+    C.mail([msg("worker_done", outcome="succeeded")])
+    r = C.go()
+    assert r.returncode == 0 and C.stubs.calls("land.sh") == [["--review", "1"]] and "#1 landed" in r.stdout
+
+
 @pytest.mark.parametrize("how", ["no status", "hang-up"])
 def test_a_land_job_that_is_killed_is_never_taken_for_a_success(C, tmp_path, link_script, how):   # no status file = a failed land; a closed pane aborts the land, as when it ran in the foreground (#623)
     kill = 'kill -9 $PPID' if how == "no status" else 'kill -HUP "$(ls "$AITK_STATE_DIR"/run_t/holder.* | sed "s/.*\\.//")"; sleep 4; echo survived >> "$STUB_DIR/calls.log"'
