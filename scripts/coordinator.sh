@@ -350,7 +350,7 @@ mode="$answer${until:+ until $until}"; [ "$drain" = 0 ] || mode="$mode drain"
 died() {   # the EXIT trap, $1 = the exit status, $2 = the last command: every exit is logged (loop.log outlives the pane); attended, typed into the session for any but 0 and Ctrl-C
   local sig="" how="on an error" rd="read its terminal"
   if [ "$1" = 0 ] && [ -n "$lpid" ]; then   # #623, a take-back (a normal end already handled its land): the queue file stays for the new holder, which logs a landed one as such, so what that land left is routed here
-    log "waiting for the running land before exiting"; wait "$lpid" 2> /dev/null || :
+    await_land
     IFS=$'\037' read -r issue disp task term wtp br <<< "$lctx"   # the loop may have handled another issue since
     case "$(cat "$lout.rc" 2> /dev/null)" in 0 | 6 | 7) route "$(cat "$lout")" "$lmsg" ;; esac
   fi
@@ -379,17 +379,17 @@ case "$answer" in attended) [ -z "$session" ] || record_attended "$(agent_in "$s
 [ "$answer" != attended ] || [ -z "${NOTIFY_WEBHOOK_URL:-}" ] || [ "$handover" = 1 ] || warn "NOTIFY_WEBHOOK_URL is not an http(s) URL: no hand-over to the webhook, and --until ends the loop"
 tel="$(telemetry)" || warn "telemetry $tel"   # #538: once per start, a heads-up only
 
-# ctx <dispatch>: sets disp task term wtp issue br (its Orca branch) from the worker's Orca row and the issue linked to its worktree.
+# ctx <dispatch>: sets disp task term wtp issue br (its Orca branch) from the worker's Orca row and the issue linked to its worktree. 1 = it names no worker or issue, 2 = blocked here, 4 = Orca did not answer.
 ctx() {
   local r rec nlinked; disp="$1"   # one jq for the row's fields and one for its worktree's: the fields joined by \037, which read keeps when empty (unlike a tab)
   r="$(wl | jq -r --arg d "$1" '.result.workers as $w | [$w[] | select(.dispatchId == $d)][0] // empty | (.resource.worktreeId // "") as $p | [.taskId // "", .agentTerminalHandle // "", ($p | sub("^.*::"; "")),
     (.dispatchStatus != "completed" and (.dispatchStatus != "dispatched" or .projection.liveness.verdict == "exited")   # dead: it did not report, its row is closed or exited, and no live dispatch replaced it on its worktree
-      and ([$w[] | select(.resource.worktreeId == $p and .dispatchStatus == "dispatched" and .projection.liveness.verdict != "exited")] == []) | tostring)] | join("\u001f")')"
+      and ([$w[] | select(.resource.worktreeId == $p and .dispatchStatus == "dispatched" and .projection.liveness.verdict != "exited")] == []) | tostring)] | join("\u001f")')" || return 4
   [ -n "$r" ] || { warn "unknown dispatch '$1'"; return 1; }
   IFS=$'\037' read -r task term wtp dead <<< "$r"
   # shellcheck disable=SC2016  # okread's argument is a jq program
   r="$(okread -r --arg p "$wtp" '.result.worktrees as $w | ([$w[] | select(.path == $p)][0] // {}) as $r
-    | [($r.linkedIssue // "" | tostring), (($r.branch // "") | sub("^refs/heads/"; "")), ([$w[] | select(.repoId == $r.repoId and .linkedIssue == $r.linkedIssue)] | length | tostring)] | join("\u001f")' -- worktree list --repo "path:$PWD")" || return 1   # scoped: another repo's worktree linked to the same number must not count (#531)
+    | [($r.linkedIssue // "" | tostring), (($r.branch // "") | sub("^refs/heads/"; "")), ([$w[] | select(.repoId == $r.repoId and .linkedIssue == $r.linkedIssue)] | length | tostring)] | join("\u001f")' -- worktree list --repo "path:$PWD")" || return 4   # scoped: another repo's worktree linked to the same number must not count (#531)
   IFS=$'\037' read -r issue br nlinked <<< "$r"   # br: Orca's branch for the worktree, never the worker's own HEAD (it can switch or rename it)
   [ -n "$issue" ] || { warn "no issue is linked to $wtp"; return 1; }
   # The link is the worker's to rewrite: it must match what dispatch.sh recorded, or nothing is answered or landed. No record fails closed (a dispatch from before this check:
@@ -541,10 +541,10 @@ route() {   # $1 land output, $2 the worker_done: after a land that landed, tria
   ( triage "$1" "$rep" || true ) < /dev/null &   # The ( ) is needed: bash 3.2 replaces a background function's shell with the first `command` it reaches (gh() in lib.sh), dropping the rest of the routing
 }
 landing() { printf '%s %s %s %s\n' "$issue" "$disp" "$(date +%H:%M)" "$lpid" > "$sd/landing"; log "#$issue: worker_done from $disp, landing"; }   # a land takes minutes, its dispatch is already completed: loop.log and --status say it is under way
-land_check() {   # $1 a worker_done: its worker's ctx, then every reason not to land it, at arrival and again when its turn comes. 0 = land it, 3 = dealt with here, else ctx could not resolve the worker
+land_check() {   # $1 a worker_done: its worker's ctx, then every reason not to land it, at arrival and again when its turn comes. 0 = land it, 3 = dealt with here, else ctx's status
   local out v t=0 land rep
   ctx "$(pj "$1" dispatchId)" || return
-  out="$(wl | jq -r --arg p "::$wtp" --arg d "$disp" '[.result.workers[] | select(.dispatchStatus == "dispatched" and .dispatchId != $d and .projection.liveness.verdict != "exited" and (.resource.worktreeId | endswith($p)))][0].dispatchId // empty')" || return 1
+  out="$(wl | jq -r --arg p "::$wtp" --arg d "$disp" '[.result.workers[] | select(.dispatchStatus == "dispatched" and .dispatchId != $d and .projection.liveness.verdict != "exited" and (.resource.worktreeId | endswith($p)))][0].dispatchId // empty')" || return 4
   if [ -n "$out" ]; then   # a stale or duplicate dispatch never lands the worktree its live worker is editing
     if recorded_issue "$run" "$out" > /dev/null; then warn "#$issue: worker_done from $disp ignored: dispatch $out is live on $wtp"
     else block "worker_done from $disp not landed: dispatch $out is live on $wtp but has no dispatch record (dispatch.sh did not make it): a human must sort it out"; fi   # Orca opened it itself (#571): nothing else reaches the human
@@ -582,7 +582,7 @@ on_done() {   # a worker_done that passes the checks waits its turn in the spool
   { printf '%s\n' "$1" > "$sd/lands/.new" && mv "$sd/lands/.new" "$f"; } || die "cannot queue the worker_done of #$issue in $sd/lands: fix that directory and start the loop again (the message is not acked, it replays)"
 }
 start_land() {   # no land under way: start the oldest queued one that still passes the checks, in the background
-  local f m n rc
+  local f m n rc v
   [ -z "$lpid" ] || return 0
   for f in "$sd"/lands/[0-9]*; do
     [ -f "$f" ] || continue
@@ -590,8 +590,9 @@ start_land() {   # no land under way: start the oldest queued one that still pas
     land_check "$m" || rc=$?
     case $rc in
       0) ;;
-      1) if gh issue view "$n" --json state,labels 2> /dev/null | jq -e --arg l "$AWAITING_LABEL" '.state == "CLOSED" or (.labels | map(.name) | index($l) != null)' > /dev/null; then log "#$n already landed (queued worker_done)"; rm -f "$f"; continue; fi   # a land removes the worktree
-        { okread -c .result -- worktree list --repo "path:$PWD" && wl; } > /dev/null || return 0   # Orca silent: it stays first in line
+      4) return 0 ;;   # Orca did not answer: it stays first in line
+      1) v="$(gh issue view "$n" --json state,labels 2> /dev/null)" || return 0
+        if jq -e --arg l "$AWAITING_LABEL" '.state == "CLOSED" or (.labels | map(.name) | index($l) != null)' <<< "$v" > /dev/null; then log "#$n already landed (queued worker_done)"; rm -f "$f"; continue; fi   # a land removes the worktree
         issue="$n"; block "its worker_done cannot be landed: Orca no longer resolves the worker or its worktree"; rm -f "$f"; continue ;;
       *) rm -f "$f"; continue ;;
     esac
@@ -602,6 +603,10 @@ start_land() {   # no land under way: start the oldest queued one that still pas
   done
 }
 land_over() { [ -n "$lpid" ] && { [ -s "$lout.rc" ] || ! kill -0 "$lpid" 2> /dev/null; }; }
+await_land() {   # until the land under way ends. An earlier loop's orphan is no child of this shell, so wait would return at once
+  log "waiting for the running land before exiting"
+  if [ -n "$lfile" ]; then wait "$lpid" 2> /dev/null || :; else while kill -0 "$lpid" 2> /dev/null; do sleep "${COORD_STOP_POLL:-1}"; done; fi
+}
 finish_land() {   # the result of a land that ended: everything it asks of Orca, GitHub and the spool is done here, on the worker it was started for
   local out rc bl last cr file="$lfile" m="$lmsg" o="$lout"
   land_over || return 0
@@ -728,6 +733,7 @@ fill() {   # dispatch ready issues until $cap workers are live; ready=0 once --n
   for ((i = live; i < cap; i++)); do
     n="$(RUN="$run" "$DISPATCH_CMD" --next --dry-run)" && rc=0 || rc=$?
     case $rc in 0) ;; 3) ready=0; break ;; *) warn "dispatch --next failed ($rc)"; break ;; esac
+    ! compgen -G "$sd/lands/??????-$n-*" > /dev/null || break   # its land ended and is not handled yet: without its worktree it looks free
     if out="$(RUN="$run" "$DISPATCH_CMD" "$n" 2>&1)"; then log "dispatched #$n"; nd=$((nd + 1))
     else   # may have left a half-made worktree behind: remove it and park the issue
       rc=$?; warn "dispatch #$n failed: $out"; yield; rm_wt "$n"
@@ -892,5 +898,5 @@ while :; do
   notify_queue
 done
 if [ -n "$lpid" ]; then   # a normal end handles its running land; what only waits stays in the spool
-  log "waiting for the running land before exiting"; wait "$lpid" 2> /dev/null || :; yield; finish_land || warn "the result of the land of #$issue was not fully handled"
+  await_land; yield; finish_land || warn "the result of the land of #$issue was not fully handled"
 fi
