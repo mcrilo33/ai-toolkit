@@ -2118,7 +2118,7 @@ def land_order(T):
 def test_a_toolkit_update_that_arrives_during_a_routing_is_synced_after_it(T, tmp_path, link_script, who):   # or during a land (#623): synced after its routing, before the next queued one starts (#624)
     T.stamp.write_text(T.sha + "\n")
     move = 'git -C "$TK" commit -q --allow-empty -m next'
-    taken = "" if who == "land" else 'echo \'{"result":{"run":{"coordinator_handle":"term_x"}}}\' > "$STUB_DIR/orca.orchestration_run_show"\n'   # the re-exec'd loop finds its Run taken and exits
+    taken = "" if who != "claude" else 'echo \'{"result":{"run":{"coordinator_handle":"term_x"}}}\' > "$STUB_DIR/orca.orchestration_run_show"\n'   # the re-exec'd loop finds its Run taken and exits
     link_script(T.tk / "scripts/sync.sh", '#!/bin/bash\necho synced >> "$STUB_DIR/calls.log"; git -C "$TK" rev-parse --short=12 HEAD > "$1/.ai-toolkit/toolkit-version"\n' + taken)
     env: dict = {"ANSWER_MODEL": "m"}   # the installed copy has no settings file
     if who == "claude":
@@ -2134,7 +2134,7 @@ def test_a_toolkit_update_that_arrives_during_a_routing_is_synced_after_it(T, tm
         two_queued(T, tmp_path)
         env.update(SLICED, COORD_WAIT_MS=30000, COORD_WAIT_PENDING_MS=30000)   # 300 slices: the sync must not wait for the whole wait
     T.C.stubs.reply("claude", "filed #9\n")
-    r = T.go(*(["--drain"] if who == "land" else []), COORD_MAX_TICKS=50, **env)
+    r = T.go(*(["--drain"] if who == "land" else []), COORD_MAX_TICKS=3 if who == "message" else 50, **env)
     kinds = T.C.kinds()
     assert r.returncode == 0 and ": re-exec" in T.log()
     if who == "message":
