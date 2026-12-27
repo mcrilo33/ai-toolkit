@@ -2114,7 +2114,7 @@ def land_order(T):
     return [k for k in T.C.kinds() if k in ("land.sh", "land_end", "claude_end", "synced")]
 
 
-@pytest.mark.parametrize("who", ["claude", "land"], ids=["routing", "land"])
+@pytest.mark.parametrize("who", ["claude", "land", "message"], ids=["routing", "land", "message"])
 def test_a_toolkit_update_that_arrives_during_a_routing_is_synced_after_it(T, tmp_path, link_script, who):   # or during a land (#623): synced after its routing, before the next queued one starts (#624)
     T.stamp.write_text(T.sha + "\n")
     move = 'git -C "$TK" commit -q --allow-empty -m next'
@@ -2125,6 +2125,9 @@ def test_a_toolkit_update_that_arrives_during_a_routing_is_synced_after_it(T, tm
         env["LAND_CMD"] = link_script(T.inst.parent / "land_move.sh", f'#!/bin/bash\n{move}; echo "WARNING: a.py:3 - x"\n')   # the toolkit moves under the land
         slow(tmp_path, link_script, '[ "$(grep -c "check.*--wait" "$d/calls.log")" -ge 3 ]')   # two more wakes pass while it runs
         T.C.mail([msg("worker_done", "msg_d", outcome="succeeded")])
+    elif who == "message":   # nothing runs: the toolkit moves while the batch that brings the worker_done is handled, as when a routing ends under a long gate answer
+        link_script(tmp_path / "stubs/bin/gh", STUB.replace('k="$1_$2"', f'[ -e "$d/moved" ] || [ "$1 $2" != "issue view" ] || {{ touch "$d/moved"; {move}; }}; k="$1_$2"', 1))
+        T.C.mail([msg("worker_done", "msg_d", outcome="succeeded")])
     else:   # the first land moves the toolkit and leaves a finding, and its routing lasts a few wakes
         slow(tmp_path, link_script, '[ "$(grep -c "check.*--wait" "$d/calls.log")" -ge 3 ]', first=f'[ -e "$d/moved" ] || {{ touch "$d/moved"; {move}; echo "WARNING: a.py:3 - x"; }}', who="land")
         slow(tmp_path, link_script, '[ "$(sed -n "/^land_end/,\\$p" "$d/calls.log" | grep -c "check.*--wait")" -ge 4 ]')
@@ -2133,7 +2136,11 @@ def test_a_toolkit_update_that_arrives_during_a_routing_is_synced_after_it(T, tm
     T.C.stubs.reply("claude", "filed #9\n")
     r = T.go(*(["--drain"] if who == "land" else []), COORD_MAX_TICKS=50, **env)
     kinds = T.C.kinds()
-    assert r.returncode == 0 and ": re-exec" in T.log() and "#1 leftover findings routed:" in r.stdout
+    assert r.returncode == 0 and ": re-exec" in T.log()
+    if who == "message":
+        assert land_order(T) == ["synced", "land.sh"]
+        return
+    assert "#1 leftover findings routed:" in r.stdout
     if who == "claude":
         assert kinds.index("claude_end") < kinds.index("synced")
     else:
