@@ -585,7 +585,7 @@ on_done() {   # a worker_done that passes the checks waits its turn in the spool
 start_land() {   # no land under way: start the oldest queued one that still passes the checks, in the background
   local f m n rc v
   [ -z "$lpid" ] || return 0
-  [ -z "$(jobs -rp)" ] || ! update_pending || return 0   # #624: the update waits for the running routing; a land started now would hold it back once more, and so on while the queue lasts
+  ! update_pending || return 0   # #624: the next pass applies it, once any routing has ended; a land started now would hold it back once more, and so on while the queue lasts
   for f in "$sd"/lands/[0-9]*; do
     [ -f "$f" ] || continue
     yield; m="$(< "$f")"; n="${f##*/}"; n="${n#*-}"; n="${n%%-*}"; rc=0; wtp=""
@@ -888,7 +888,7 @@ while :; do
     # Looked at only after a slice, and not while every account is exhausted: fill cannot reach named() then, so every wait would end early and no sweep would run.
     [ -n "${acc_wait:-}" ] || ! unread_request || { woken=1; break; }
     ! land_over || { woken=1; break; }
-    [ -n "$lpid" ] || [ -n "$(jobs -rp)" ] || ! update_pending || { woken=1; break; }   # #624: the routing an update waited for has ended (an orphan land is no job, so lpid is asked too)
+    [ -n "$lpid" ] || [ -n "$(jobs -rp)" ] || ! update_pending || { woken=1; break; }   # #624: an update is pending and nothing runs any more: the next pass applies it (an orphan land is no job, so lpid is asked too)
   done
   if [ -z "$msgs" ]; then
     if [ "$woken" = 0 ]; then   # a wait ended for a request or a finished land is no empty wait: the sweeps keep their pace
