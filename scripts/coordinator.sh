@@ -575,6 +575,7 @@ on_done() {   # a worker_done that passes the checks waits its turn in the spool
   local rc=0 f n=0
   land_check "$1" || rc=$?
   [ "$rc" != 3 ] || return 0
+  [ "$rc" != 4 ] || { disp="$(pj "$1" dispatchId)"; issue="$(recorded_issue "$run" "$disp")" && rc=0; }   # Orca did not answer: queued on the dispatch record, every check runs when its turn comes
   [ "$rc" = 0 ] || return 1
   ! compgen -G "$sd/lands/*-$issue-$disp" > /dev/null || return 0   # replayed: already queued
   for f in "$sd"/lands/[0-9]*; do [ ! -e "$f" ] || { n="${f##*/}"; n="${n%%-*}"; }; done   # the glob is sorted: the last one is the newest
