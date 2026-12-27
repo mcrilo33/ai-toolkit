@@ -804,6 +804,7 @@ mv "$d/after" "$d/orca.orchestration_worker_list"; echo "landed #$2 in abc"
     C.stubs.reply("gh.issue_view", issue_json())
     C.stubs.reply("orca.orchestration_inbox", json.dumps({"result": {"messages": [{**msg("question", "msg_p", question=PQ, dispatchId="ctx_2"), "run_id": "run_t", "thread_id": "msg_p"}]}}))
     C.stubs.reply(key("dispatch.sh", "--next", "--dry-run"), "3\n", n=2)   # an issue is ready at the second wake
+    C.stubs.reply(key("dispatch.sh", "--next", "--dry-run"), "1\n", n=3)   # then the landing one looks free: a land that removed its worktree but could not close the issue
     C.mail([msg("worker_done", "msg_d1", outcome="succeeded")], [msg("question", "msg_q", question="PLAN?", dispatchId="ctx_2")], [msg("worker_done", "msg_d2", outcome="succeeded", dispatchId="ctx_2")])
 
     def waits(n):
@@ -838,13 +839,13 @@ mv "$d/after" "$d/orca.orchestration_worker_list"; echo "landed #$2 in abc"
         loop.join()
     assert ran[0].returncode == 0 and "#2 landed" in ran[0].stdout
     assert [k for k in C.kinds() if k in ("land.sh", "land_end")] == ["land.sh", "land_end"] * 2   # never two at once
-    assert [a[1] for a in C.calls("land.sh")] == ["1", "2"]   # in arrival order
+    assert [a[1] for a in C.calls("land.sh")] == ["1", "2"] and ["1"] not in C.stubs.calls("dispatch.sh")   # in arrival order; never dispatched under its own land
     again = [a for a in C.stubs.calls("dispatch.sh") if a[0] == "--address"][0]
     assert "(1) a.py:3 - bug" in again[1] and again[2] == "1"   # the rejected land goes back to its own issue, though issue 2 was handled meanwhile
     assert "landing #" not in C.go("--status", ORCA_TERMINAL_HANDLE="").stdout and not (tmp_path / "state/run_t/landing").exists() and not lands(tmp_path)
 
 
-@pytest.mark.parametrize("case", ["lands", "closed", "held", "orphan", "gone-closed", "gone-awaiting", "gone-open"])   # gone = the worktree was removed, as a land does
+@pytest.mark.parametrize("case", ["lands", "closed", "held", "orphan", "gone-closed", "gone-awaiting", "gone-open", "blip", "orphan-end"])   # gone = the worktree was removed, as a land does; blip = one failed Orca read
 def test_a_loop_lands_the_worker_done_an_earlier_loop_left_queued(C, tmp_path, case):   # the batch was acked, so the queue file is all that is left of it (#623)
     (tmp_path / "state/run_t/lands").mkdir(parents=True)
     (tmp_path / "state/run_t/lands/000001-1-ctx_1").write_text(json.dumps(msg("worker_done", outcome="succeeded")))
@@ -853,16 +854,23 @@ def test_a_loop_lands_the_worker_done_an_earlier_loop_left_queued(C, tmp_path, c
     C.stubs.reply("land.sh", "landed #1 in abc\n")
     if case.startswith("gone"):
         C.stubs.reply("orca.worktree_list", json.dumps({"result": {"worktrees": []}}))
+    if case == "blip":
+        C.stubs.reply("orca.worktree_list", '{"error":{"code":"runtime_unavailable"}}', rc=1, n=1)
     old = None
-    if case == "orphan":   # the land of a killed loop still runs: no second one until it ends
+    if case.startswith("orphan"):   # the land of a killed loop still runs: no second one until it ends
         old = subprocess.Popen(["bash", "-c", 'sleep 0.5; echo orphan_end >> "$STUB_DIR/calls.log"', "coordinator.sh"])
         threading.Thread(target=old.wait).start()   # reaped as soon as it ends, as init would: a zombie still looks alive
         (tmp_path / "state/run_t/landing").write_text(f"1 ctx_1 12:00 {old.pid}\n")
+    if case == "orphan-end":   # a normal end (here the tick limit) waits for it too; what has not started stays queued
+        r = C.go(COORD_STOP_POLL=0.1)
+        assert r.returncode == 0 and lands(tmp_path) == ["000001-1-ctx_1"] and not C.stubs.calls("land.sh")
+        in_order(C.kinds(), "orphan_end", "orca terminal close")
+        return
     r = C.go("--drain", COORD_MAX_TICKS=50, **SLICED)
     assert r.returncode == 0 and "coordinator: drained" in r.stdout and not lands(tmp_path)   # not drained while one is queued
-    assert C.stubs.calls("land.sh") == ([["--review", "1"]] if case in ("lands", "orphan") else [])
+    assert C.stubs.calls("land.sh") == ([["--review", "1"]] if case in ("lands", "orphan", "blip") else [])
     said = {"lands": "#1 landed", "closed": "#1 already landed", "held": "#1: worker_done held (hold label), not landed", "orphan": "#1 landed",
-            "gone-closed": "#1 already landed", "gone-awaiting": "#1 already landed", "gone-open": "#1 blocked: its worker_done cannot be landed"}[case]
+            "gone-closed": "#1 already landed", "gone-awaiting": "#1 already landed", "gone-open": "#1 blocked: its worker_done cannot be landed", "blip": "#1 landed"}[case]
     assert said in r.stdout and (["--add-label", "blocked"] in [a[3:] for a in C.calls("gh issue edit")]) == (case == "gone-open")   # only an issue nothing landed reaches the human
     if case == "orphan":
         in_order(C.kinds(), "orphan_end", "land.sh")
