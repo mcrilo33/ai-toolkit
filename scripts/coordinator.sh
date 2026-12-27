@@ -2,14 +2,17 @@
 # coordinator.sh [--run R] [--answer auto|attended|away|human] [--cap N] [--until HH:MM] [--drain] [--status] | --position | --run R --stop | --run R --close-after-attach <id> <transcript>: the Run loop (06 section 4,
 # "The coordinator"). One foreground process in an Orca terminal on the main checkout, the single consumer of ONE Run
 # (--run re-binds it with run-use; none creates one). Loop: fill slots to --cap (dispatch.sh) -> check --wait -> route each message
-# -> ack the delivery. The wait (COORD_WAIT_MS, 300 s; COORD_WAIT_PENDING_MS, 30 s while a question is open) runs in slices of COORD_WAIT_SLICE_MS (10 s): a new --dispatch request ends it at the next slice. An empty wait is a whole one without a message. question: answer.sh (auto) or the human, who types the answer on this terminal; worker_done succeeded: land.sh
-# --review inline (lands are serialized by construction); a rejected review, red CI or a conflict goes back to the SAME worker for a
+# -> ack the delivery. The wait (COORD_WAIT_MS, 300 s; COORD_WAIT_PENDING_MS, 30 s while a question is open) runs in slices of COORD_WAIT_SLICE_MS (10 s): a new --dispatch request, or a land that finished, ends it at the next slice. An empty wait is a whole one without a message. question: answer.sh (auto) or the human, who types the answer on this terminal; worker_done succeeded: queued in
+# the spool (lands/, arrival order) for land.sh --review, which runs in the background, ONE at a time (#623; see "Land queue"); a rejected review, red CI or a conflict goes back to the SAME worker for a
 # bounded number of rounds, then the issue is labelled blocked; worker_done failed: blocked. An escalation is a failure only as a usage-limit stop, or when Orca's row shows the worker dead; any other is one log line (one the worker typed itself is also commented on the issue) and is left to the permission relay and the sweep. Every 2nd empty wait (COORD_SWEEP_EVERY,
 # ~10 min): a sweep of the workers that died or went idle without worker_done: one relaunch, then blocked. Idle = silent (no terminal output, heartbeat or
 # liveness change, and no tool call in flight, nor a turn ended on its own background task (worker-show's projection.stage.backgroundWait), for under COORD_TOOL_MAX minutes (90): a long build is activity) for COORD_IDLE_MIN minutes (21) with no open question: worst-case detection = that bound + the sweep period (~31 min). A silent worker Orca shows parked on a human-only prompt, or cannot prove (absent agentWait, null terminal), is blocked at once, never relaunched: the loop cannot answer it, and its slot and Scope must not be held without bound, in either --answer mode (the block comment is the notice). The relaunch shares rounds() with review rounds: a worktree already re-dispatched is blocked at its first idle.
 # The routing of a land's leftover findings (triage) runs in the background (#621): the loop goes on; a normal exit, --drain's end and the toolkit sync wait for it.
-# Stops at --until, or with --drain when nothing is ready and no worker is live. No state files: rounds, workers and issues are read
-# back from Orca (worker-list, worktree list) and GitHub. Sub-commands are overridable for tests: DISPATCH_CMD LAND_CMD ANSWER_CMD OTEL_CMD.
+# Land queue (#623): a worker_done that passes the checks becomes lands/<seq>-<issue>-<dispatch> (its batch is then acked, so the file is what survives a restart), stays there while its land runs, and is removed
+# once the result is handled. Each pass: finish_land (every decision and write on the result is the loop's), then start_land (the checks again, then land.sh). Until a started land is handled, autosync, closed_sweep
+# and pr_sweep wait (the two sweeps call land.sh). A normal end and a take-back wait for it; Ctrl-C and a closed pane kill it; `landing` holds its pid, so the next loop starts no second one beside an orphan.
+# Stops at --until, or with --drain when nothing is ready, no worker is live and no land is queued or running. State: rounds, workers and issues are read
+# back from Orca (worker-list, worktree list) and GitHub; what waits its turn or a human is in the Run's spool. Sub-commands are overridable for tests: DISPATCH_CMD LAND_CMD ANSWER_CMD OTEL_CMD.
 # --answer attended (the /coordinate attended loop, #450): the routine work out of sight, the human only for a decision. A routine plan is approved by answer.sh; a plan it hands over (exit 3, a reason) and every permission
 # request stay OPEN (the loop never approves one), queued for the human with the other open questions and the blocked issues; the session is told by ONE line typed into its terminal (--session <handle>, orca terminal send) when a decision arrives on an empty queue, and for every permission request; the loop rings nothing. --show <message-id> prints one open question whole. --dispatch <issue> [message]
 # queues a dispatch request the loop runs ahead of its own pick (cap and Scope rule apply). auto and human are unchanged.
@@ -53,7 +56,7 @@ case "$answer" in "" | auto | attended | away | human) ;; *) usage_exit "--answe
 [ -z "$run" ] || valid_run "$run" || usage_exit "bad run id '$run'"; [[ -z $session || $session =~ ^term_[A-Za-z0-9_-]+$ ]] || usage_exit "--session takes an Orca terminal handle"; [ "$answer" != attended ] || [ -n "$session" ] || warn "attended without --session: the loop cannot tell the session of a decision, only --status shows the queue"
 case "$cap$until" in *[!0-9:]* | '') usage_exit "--cap takes a number and --until HH:MM" ;; esac
 resolve_main || usage_exit "LAND_MODE is empty or pr, and pr needs MAIN_BRANCH empty or equal to BASE_BRANCH (LAND_MODE=${LAND_MODE:-}, MAIN_BRANCH=${MAIN_BRANCH:-}, BASE_BRANCH=${BASE_BRANCH:-})"
-[ "$reply" = 0 ] || exec "$here/reply.sh" "$run" "$reply_id" "$reply_body"   # the human's answer, queued for the loop (the only state v2 keeps, with holder.<pid>, held: the ids the loop left open for the human, and landing: the land under way)
+[ "$reply" = 0 ] || exec "$here/reply.sh" "$run" "$reply_id" "$reply_body"   # the human's answer, queued for the loop (the only state v2 keeps, with holder.<pid>, held: the ids the loop left open for the human, lands/: the worker_done waiting for their land, and landing: the land under way)
 if [ "$park" = 1 ]; then   # #590: a plan the human keeps waiting on purpose is parked, as f:* is: it no longer silences --wait and the bell for a later decision. One bare id per line in the spool, read by watch_queue and notify_queue
   [ -n "$run" ] || usage_exit "--park needs --run <run-id>"; [[ $park_id =~ ^[A-Za-z0-9_-]+$ ]] || usage_exit "--park takes a message id (or an issue number)"
   d="$(spool_dir "$run")"; (umask 077; mkdir -p "$d"); grep -qxF -- "$park_id" "$d/parked" 2> /dev/null || printf '%s\n' "$park_id" >> "$d/parked"
@@ -203,7 +206,7 @@ if [ "$status" = 1 ] || [ -n "$show_id" ]; then   # read-only: the Run, its live
   wl | jq -r '.result.workers[] | select(.dispatchStatus == "dispatched") | "\(.dispatchId) \(.resource.worktreeId | sub("^.*::"; "")) \(.projection.liveness.verdict) \(.projection.stage.activity // "-")"' | while read -r d w v a; do
     read -r age how _ <<< "$(silent "$d")" || true; tcall=""; [ "${age:-0}" -lt "$COORD_IDLE_MIN" ] || tcall="$(tool_running "$d")"
     echo "  $d $w $v $a, silent ${age:-?}m${tcall:+, tool call running ${tcall}m}$([ "${how:-}" != wait ] || echo ", waits on a prompt only a human can answer")"; done || echo "  (Orca did not answer)"
-  { [ -z "$lm" ] || ! read -r li _ lt 2> /dev/null < "$(spool_dir "$run")/landing"; } || echo "landing #$li since $lt"   # only a live loop can be landing: a file left by a killed one is not shown
+  { [ -z "$lm" ] || ! read -r li _ lt _ 2> /dev/null < "$(spool_dir "$run")/landing"; } || echo "landing #$li since $lt"   # only a live loop can be landing: a file left by a killed one is not shown
   echo "queue (the order to present it):"
   oq="$(open_q all)"; mine=""; hov=""; hfile="$(spool_dir "$run")/handed"; nl=$'\n'   # one jq for the whole queue: id, payload question, body, each NUL-ended (a spawn per question and field is what made --status slow)
   while IFS= read -r -d '' id && IFS= read -r -d '' q && IFS= read -r -d '' b; do q="${q%"${q##*[!"$nl"]}"}"; b="${b%"${b##*[!"$nl"]}"}"; [ -n "$q" ] || q="$b"   # question_of's rule: the payload question, else the body, trailing newlines dropped
@@ -346,6 +349,11 @@ fi
 mode="$answer${until:+ until $until}"; [ "$drain" = 0 ] || mode="$mode drain"
 died() {   # the EXIT trap, $1 = the exit status, $2 = the last command: every exit is logged (loop.log outlives the pane); attended, typed into the session for any but 0 and Ctrl-C
   local sig="" how="on an error" rd="read its terminal"
+  if [ "$1" = 0 ] && [ -n "$lpid" ]; then   # #623, a take-back (a normal end already handled its land): the queue file stays for the new holder, which logs a landed one as such, so what that land left is routed here
+    log "waiting for the running land before exiting"; wait "$lpid" 2> /dev/null || :
+    IFS=$'\037' read -r issue disp task term wtp br <<< "$lctx"   # the loop may have handled another issue since
+    case "$(cat "$lout.rc" 2> /dev/null)" in 0 | 6 | 7) route "$(cat "$lout")" "$lmsg" ;; esac
+  fi
   if [ "$1" = 0 ] && [ -n "$(jobs -rp)" ]; then log "waiting for the running routing before exiting"; wait; fi   # #621: a normal exit closes this pane, which would kill a routing; the holder file stays meanwhile, so --stop keeps waiting
   rm -f "$errf" "$hf"
   case $1 in 129) sig="SIGHUP (its terminal was closed)" ;; 143) sig="SIGTERM" ;; esac
@@ -354,7 +362,9 @@ died() {   # the EXIT trap, $1 = the exit status, $2 = the last command: every e
   { [ "$1" = 0 ] || [ "$1" = 130 ] || [ "$answer" != attended ] || [ -z "$session" ]; } || orca_json terminal send --terminal "$session" --text "[coordinator loop] stopped $how: nothing coordinates Run $run, $rd and start it again." --enter > /dev/null 2>&1 || true
   [ "$1" != 0 ] || orca_json terminal close --terminal "$H" > /dev/null 2>&1 || true   # a normal exit leaves a dead shell in this pane (Start types the command into a login shell); any other status keeps it, it holds the die text
 }
-sd="$(spool_dir "$run")"; errf="$(mktemp)"; hf="$sd/holder.$$"; trap 'died $? "$BASH_COMMAND"' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; (umask 077; mkdir -p "$sd"); lf="$sd/loop.log"; rm -f "$sd/held" "$sd/landing" "$sd/handed"; printf '%s %s\n' "$H" "$mode" > "$hf"
+sd="$(spool_dir "$run")"; errf="$(mktemp)"; hf="$sd/holder.$$"; lpid=""; lfile=""; lmsg=""; lctx=""; lout=/dev/null   # the land under way: its job, queue file, message, worker and output
+stop_land() { [ -z "$lpid" ] || [ -z "$lfile" ] || kill -TERM -- "-$lpid" 2> /dev/null || :; }   # its whole process group; an orphan of an earlier loop (no queue file of ours) is left to end
+trap 'died $? "$BASH_COMMAND"' EXIT; trap 'stop_land; exit 129' HUP; trap 'stop_land; exit 130' INT; trap 'exit 143' TERM; (umask 077; mkdir -p "$sd/lands"); lf="$sd/loop.log"; rm -f "$sd/held" "$sd/handed"; printf '%s %s\n' "$H" "$mode" > "$hf"
 [ ! -f "$sd/events" ] || { tail -n 200 "$sd/events" > "$sd/events.t" && mv "$sd/events.t" "$sd/events"; }   # the events keep their numbers across loops: a watcher's cursor stays valid
 [ ! -f "$lf" ] || { tail -n 200 "$lf" > "$lf.t" && mv "$lf.t" "$lf"; }   # the loop's own record, kept when its pane is gone: the last 200 lines of the earlier loops, then this one's; written before the pane (a closed pty fails the print)
 log() { local t; t="$(date '+%F %T')"; printf '%s coordinator: %s\n' "$t" "$*" >> "$lf" || true; printf '%s coordinator: %s\n' "${t#* }" "$*" || true; }
@@ -363,6 +373,8 @@ event() {   # #588: $1 text, a non-decision the attended session is told of in o
   [ "$answer" = attended ] || return 0; printf '%s %s\n' $(($(evlast) + 1)) "$1" >> "$sd/events" || true; tell i "$1" || true
 }
 log "run $run, cap $cap, answer $answer${until:+, until $until}${prev:+ (was held by $prev)}"
+read -r _ _ _ orphan 2> /dev/null < "$sd/landing" || orphan=""   # a killed loop's land may still run (#623)
+if [ -n "$orphan" ] && [[ "$(ps -o command= -p "$orphan" 2> /dev/null)" == *coordinator.sh* ]]; then lpid="$orphan"; log "a land of an earlier loop still runs (pid $orphan): no other starts until it ends"; else rm -f "$sd/landing"; fi
 case "$answer" in attended) [ -z "$session" ] || record_attended "$(agent_in "$session")" ;; auto | away) record_attended "" ;; esac   # #578: with no --session, the chat's --wait owns the record
 [ "$answer" != attended ] || [ -z "${NOTIFY_WEBHOOK_URL:-}" ] || [ "$handover" = 1 ] || warn "NOTIFY_WEBHOOK_URL is not an http(s) URL: no hand-over to the webhook, and --until ends the loop"
 tel="$(telemetry)" || warn "telemetry $tel"   # #538: once per start, a heads-up only
@@ -523,35 +535,82 @@ closed_cleanup() {   # $1 = 1 when the worktree already carries the flag below. 
   for d in $(jq -r --arg p "::$wtp" '.result.workers[] | select(.dispatchStatus == "dispatched" and (.resource.worktreeId | endswith($p))) | .dispatchId' <<< "$all"); do release "$d"; done
   status_label remove "$issue"; flag "$wtp" "#$issue closed with unlanded work: remove by hand"; log "#$issue is closed with unlanded work: worker released, $wtp kept, remove it by hand"
 }
-landing() { printf '%s %s %s\n' "$issue" "$disp" "$(date +%H:%M)" > "$sd/landing"; log "#$issue: worker_done from $disp, landing"; }   # a land takes minutes, its dispatch is already completed: loop.log and --status say it is under way
-on_done() {
-  local out rc=0 bl last v t=0 land rep
-  ctx "$(pj "$1" dispatchId)" || return 1
+route() {   # $1 land output, $2 the worker_done: after a land that landed, triage in the background (#621): the loop goes on, and the job keeps its own $issue. No job when there is nothing to route: it would hold the next pass's autosync
+  local rep; rep="$(jq -r '.body // ""' <<< "$2")"
+  { grep -q '^WARNING: ' <<< "$1" || grep -q '^DEFERRED: .' <<< "$rep"; } || return 0
+  ( triage "$1" "$rep" || true ) < /dev/null &   # The ( ) is needed: bash 3.2 replaces a background function's shell with the first `command` it reaches (gh() in lib.sh), dropping the rest of the routing
+}
+landing() { printf '%s %s %s %s\n' "$issue" "$disp" "$(date +%H:%M)" "$lpid" > "$sd/landing"; log "#$issue: worker_done from $disp, landing"; }   # a land takes minutes, its dispatch is already completed: loop.log and --status say it is under way
+land_check() {   # $1 a worker_done: its worker's ctx, then every reason not to land it, at arrival and again when its turn comes. 0 = land it, 3 = dealt with here, else ctx could not resolve the worker
+  local out v t=0 land rep
+  ctx "$(pj "$1" dispatchId)" || return
   out="$(wl | jq -r --arg p "::$wtp" --arg d "$disp" '[.result.workers[] | select(.dispatchStatus == "dispatched" and .dispatchId != $d and .projection.liveness.verdict != "exited" and (.resource.worktreeId | endswith($p)))][0].dispatchId // empty')" || return 1
   if [ -n "$out" ]; then   # a stale or duplicate dispatch never lands the worktree its live worker is editing
     if recorded_issue "$run" "$out" > /dev/null; then warn "#$issue: worker_done from $disp ignored: dispatch $out is live on $wtp"
     else block "worker_done from $disp not landed: dispatch $out is live on $wtp but has no dispatch record (dispatch.sh did not make it): a human must sort it out"; fi   # Orca opened it itself (#571): nothing else reaches the human
-    return 0
+    return 3
   fi
-  [ "$(pj "$1" outcome)" = succeeded ] || { block "worker_done failed: $(jq -r '.body // ""' <<< "$1")"; return 0; }
+  [ "$(pj "$1" outcome)" = succeeded ] || { block "worker_done failed: $(jq -r '.body // ""' <<< "$1")"; return 3; }
   until v="$(gh issue view "$issue" --json state,labels,body 2> /dev/null)"; do   # a few tries, then blocked: the hold label is unknown, never landed on a guess
-    ((++t < 3)) || { block "cannot read the issue (GitHub did not answer), so its hold label is unknown: not landed on a guess"; return 0; }; sleep "${AI_TOOLKIT_POLL:-3}"
+    ((++t < 3)) || { block "cannot read the issue (GitHub did not answer), so its hold label is unknown: not landed on a guess"; return 3; }; sleep "${AI_TOOLKIT_POLL:-3}"
   done
-  [ "$(jq -r .state <<< "$v")" != CLOSED ] || { log "#$issue already landed (replayed worker_done)"; closed_cleanup 0; return 0; }   # a worktree still linked was never cleaned: closed outside a land
-  ! jq -e --arg l "$AWAITING_LABEL" '.labels | map(.name) | index($l)' <<< "$v" > /dev/null || { log "#$issue already awaiting its merge into $MAIN_BRANCH (replayed worker_done)"; return 0; }
+  if [ "$(jq -r .state <<< "$v")" = CLOSED ]; then
+    [ -z "$lpid" ] || return 0   # its cleanup calls land.sh: queued, and looked at again once no land runs
+    log "#$issue already landed (replayed worker_done)"; closed_cleanup 0; return 3   # a worktree still linked was never cleaned: closed outside a land
+  fi
+  ! jq -e --arg l "$AWAITING_LABEL" '.labels | map(.name) | index($l)' <<< "$v" > /dev/null || { log "#$issue already awaiting its merge into $MAIN_BRANCH (replayed worker_done)"; return 3; }
   land="$(issue_footer "$(jq -r '.body // ""' <<< "$v")" Land | LC_ALL=C tr -d '[:space:]' | LC_ALL=C tr '[:upper:]' '[:lower:]')"   # human = rounds, the human decides the land
   if [ "$land" = human ]; then   # a round report, not an end: the worktree and its gitignored files stay until the human lands (a land keeps tmp.* in tmp.archive/)
     log "#$issue: worker_done held (Land: human), not landed"; rep="$(jq -r '.body // ""' <<< "$1")"
     comment "$issue" "Round finished, held for the human. The worker's report:"$'\n\n'"${rep:0:6000}"$'\n\n'"Next round: bash $here/coordinator.sh --run $run --dispatch $issue '<guidance>'. To land (it copies the worktree's tmp.* to tmp.archive/ in the main checkout, then removes the worktree and its other gitignored files): gh issue view $issue --json body -q .body | sed 's/^Land:.*/Land: auto/' | gh issue edit $issue --body-file -  then  bash $here/coordinator.sh --run $run --dispatch $issue 'address: send worker_done again' (its next worker_done lands)."
-    [ "$answer" != attended ] || tell f "$issue" || true; return 0
+    [ "$answer" != attended ] || tell f "$issue" || true; return 3
   fi
   if jq -e '.labels | map(.name) | index("hold")' <<< "$v" > /dev/null; then   # the human's "do not land yet": the worktree stays, the batch ack still closes this delivery
     log "#$issue: worker_done held (hold label), not landed"
     comment "$issue" "Finished but held: the hold label stops the land and the worktree is kept. To land it, remove the hold label (gh issue edit $issue --remove-label hold), then queue: bash $here/coordinator.sh --run $run --dispatch $issue 'address: send worker_done again' (its next worker_done lands)."
-    [ "$answer" != attended ] || tell h "$issue" || true; return 0
+    [ "$answer" != attended ] || tell h "$issue" || true; return 3
   fi
-  # No --dispatch: land finds and releases EVERY dispatch of the worktree, earlier address rounds included.
-  landing; out="$(RUN="$run" "$LAND_CMD" --review "$issue" 2>&1)" || rc=$?
+}
+on_done() {   # a worker_done that passes the checks waits its turn in the spool, in arrival order, one file per dispatch
+  local rc=0 f n=0
+  land_check "$1" || rc=$?
+  [ "$rc" != 3 ] || return 0
+  [ "$rc" = 0 ] || return 1
+  ! compgen -G "$sd/lands/*-$issue-$disp" > /dev/null || return 0   # replayed: already queued
+  for f in "$sd"/lands/[0-9]*; do [ ! -e "$f" ] || { n="${f##*/}"; n="${n%%-*}"; }; done   # the glob is sorted: the last one is the newest
+  printf -v f '%s/lands/%06d-%s-%s' "$sd" $((10#$n + 1)) "$issue" "$disp"
+  { printf '%s\n' "$1" > "$sd/lands/.new" && mv "$sd/lands/.new" "$f"; } || die "cannot queue the worker_done of #$issue in $sd/lands: fix that directory and start the loop again (the message is not acked, it replays)"
+}
+start_land() {   # no land under way: start the oldest queued one that still passes the checks, in the background
+  local f m n rc
+  [ -z "$lpid" ] || return 0
+  for f in "$sd"/lands/[0-9]*; do
+    [ -f "$f" ] || continue
+    yield; m="$(< "$f")"; n="${f##*/}"; n="${n#*-}"; n="${n%%-*}"; rc=0; wtp=""
+    land_check "$m" || rc=$?
+    case $rc in
+      0) ;;
+      1) if gh issue view "$n" --json state,labels 2> /dev/null | jq -e --arg l "$AWAITING_LABEL" '.state == "CLOSED" or (.labels | map(.name) | index($l) != null)' > /dev/null; then log "#$n already landed (queued worker_done)"; rm -f "$f"; continue; fi   # a land removes the worktree
+        { okread -c .result -- worktree list --repo "path:$PWD" && wl; } > /dev/null || return 0   # Orca silent: it stays first in line
+        issue="$n"; block "its worker_done cannot be landed: Orca no longer resolves the worker or its worktree"; rm -f "$f"; continue ;;
+      *) rm -f "$f"; continue ;;
+    esac
+    lfile="$f"; lmsg="$m"; lctx="$issue"$'\037'"$disp"$'\037'"$task"$'\037'"$term"$'\037'"$wtp"$'\037'"$br"; lout="$(mktemp)"
+    set -m   # its own process group, so stop_land ends all of it. No --dispatch: land finds and releases EVERY dispatch of the worktree, earlier address rounds included
+    { RUN="$run" "$LAND_CMD" --review "$issue" > "$lout" 2>&1 < /dev/null && echo 0 > "$lout.rc" || echo $? > "$lout.rc"; } 2> /dev/null &
+    lpid=$!; set +m; landing; return 0
+  done
+}
+land_over() { [ -n "$lpid" ] && { [ -s "$lout.rc" ] || ! kill -0 "$lpid" 2> /dev/null; }; }
+finish_land() {   # the result of a land that ended: everything it asks of Orca, GitHub and the spool is done here, on the worker it was started for
+  local out rc bl last cr file="$lfile" m="$lmsg" o="$lout"
+  land_over || return 0
+  wait "$lpid" 2> /dev/null || :
+  lpid=""; lfile=""; lout=/dev/null
+  [ -n "$file" ] || { rm -f "$sd/landing"; return 0; }   # the orphan of an earlier loop: its queue file says what is left to do
+  IFS=$'\037' read -r issue disp task term wtp br <<< "$lctx"
+  rc="$(cat "$o.rc" 2> /dev/null)" || rc=""
+  out="$(cat "$o")"; [ -n "$rc" ] || out="$out"$'\n'"the land job ended before it reported a status (killed?)"   # never a success
   printf '%s\n' "$out"; last="$(tail -n 1 <<< "$out")"
   case $rc in
     0) log "#$issue landed"; event "landed #$issue" ;;
@@ -567,9 +626,9 @@ on_done() {
     6) if [ -z "$br" ]; then block "landed, but Orca gives no branch for worktree $wtp, so cleanup cannot name it (finish with land.sh --cleanup-only --branch <name> $issue); blocked so the still-open issue is not dispatched again"
        else landing; cr=0; RUN="$run" "$LAND_CMD" --cleanup-only --branch "$br" --tip "$(git rev-parse HEAD)" --dispatch "$disp" "$issue" || cr=$?
          case $cr in 0) event "landed #$issue" ;; 7) event "awaiting main #$issue" ;; *) block "landed, but cleanup is incomplete (finish with land.sh --cleanup-only $issue); blocked so the still-open issue is not dispatched again" ;; esac; fi ;;
-    *) block "land.sh exited $rc: $last" ;;
-  esac; rm -f "$sd/landing"
-  case $rc in 0 | 6 | 7) ( triage "$out" "$(jq -r '.body // ""' <<< "$1")" || true ) < /dev/null & ;; esac   # landed: what is left over goes to the scopers, after the land's own work, in the background (#621): the loop goes on, and the job keeps its own $issue. The ( ) is needed: bash 3.2 replaces a background function's shell with the first `command` it reaches (gh() in lib.sh), dropping the rest of the routing
+    *) block "land.sh exited ${rc:-without a status}: $last" ;;
+  esac; rm -f "$sd/landing" "$file" "$o" "$o.rc"
+  case $rc in 0 | 6 | 7) route "$out" "$m" ;; esac   # landed: what is left over goes to the scopers, after the land's own work
 }
 # model_fallback <why> <escalation body> [account]: #551. A usage-limit stop the account failover could not absorb relaunches the same task, once per issue, on FALLBACK_MODEL (the limit is per model: the same account still serves the other one,
 # so it is named again, also when it was just marked exhausted). The model the stopped dispatch ran with is the loop's own record (dispatch.sh, model/<dispatch>): none, or any dispatch of the issue already on FALLBACK_MODEL (one per issue, whichever dispatch it was), is today's block. The relaunch is a failover
@@ -629,6 +688,7 @@ named() {   # the queued dispatch requests (coordinator.sh --dispatch), ahead of
     if jq -e '.labels | map(.name) | index("hold")' <<< "$v" > /dev/null; then why="on hold: remove the hold label to start it"
     elif [ -n "${DISPATCH_LABEL:-}" ] && ! jq -e --arg l "$DISPATCH_LABEL" '.labels | map(.name) | index($l)' <<< "$v" > /dev/null; then why="not a toolkit issue: it lacks the $DISPATCH_LABEL label"
     elif [ -z "$spec" ] && jq -e '.labels | map(.name) | index("blocked")' <<< "$v" > /dev/null; then why="blocked: remove the label, or give a message to re-dispatch it"
+    elif compgen -G "$sd/lands/??????-$n-*" > /dev/null; then why="waiting: landing now"   # its worker is completed: --address would take the worktree under, or ahead of, its land
     elif ! wts="$(okread -c '.result.worktrees' -- worktree list --repo "path:$PWD")"; then why="cannot read the worktrees"
     elif ! all="$(wl)"; then why="cannot read the workers"
     else
@@ -659,6 +719,7 @@ unread_request() {   # a dispatch request named() has not looked at: no reason o
   for f in "$sd/requests"/*; do [ ! -f "$f" ] || [ -n "$(sed -n 2p "$f")" ] || return 0; done
   return 1
 }
+land_pending() { [ -n "$lpid" ] || compgen -G "$sd/lands/[0-9]*" > /dev/null; }   # a land is under way or queued: the Run is neither idle nor drained
 fill() {   # dispatch ready issues until $cap workers are live; ready=0 once --next finds nothing
   local live n rc i out nd=0; ready=1
   if multi_account && ! free_account "$run" > /dev/null; then [ -n "${acc_wait:-}" ] || log "every account of CLAUDE_ACCOUNTS (${CLAUDE_ACCOUNTS}) is exhausted (usage limit): nothing is dispatched until a reset (a wrong record: rm $sd/exhausted/*)"; acc_wait=1; return 0; fi
@@ -674,7 +735,7 @@ fill() {   # dispatch ready issues until $cap workers are live; ready=0 once --n
       issue="$n"; disp=""; wtp=""; block "dispatch failed: $(tail -n 1 <<< "$out")"
     fi
   done
-  if [ $((live + nd)) -gt 0 ]; then [ ! -e "$sd/idle" ] || rm -f "$sd/idle"; elif [ "$ready" = 0 ] && [ ! -e "$sd/idle" ]; then event idle; : > "$sd/idle"; fi   # #588: the move into idle, once: nothing ready and no live worker. The marker outlives a restart or re-exec of the loop; a failed dispatch (ready=1) changes nothing
+  if [ $((live + nd)) -gt 0 ] || land_pending; then [ ! -e "$sd/idle" ] || rm -f "$sd/idle"; elif [ "$ready" = 0 ] && [ ! -e "$sd/idle" ]; then event idle; : > "$sd/idle"; fi   # #588: the move into idle, once: nothing ready and no live worker. The marker outlives a restart or re-exec of the loop; a failed dispatch (ready=1) changes nothing
 }
 sweep() {   # a worker without worker_done whose process exited (and was not relaunched), or that is alive but silent for COORD_IDLE_MIN minutes: one relaunch, then blocked
   local d age how open r tcall waited
@@ -769,7 +830,7 @@ announce() {   # away: POST each decision the loop left open ($held) and each bl
     for i in $now; do printf '%s:%s\n' "$(kindc "${i%%:*}")" "${i#*:}"; done > "$sd/handed.t"; grep -xFf "$sd/handed.t" "$sd/handed" > "$sd/handed.n" || true; mv "$sd/handed.n" "$sd/handed"; rm -f "$sd/handed.t"
   fi
 }
-notify_queue() {   # attended: tell the session of a decision that was not queued at the last look, once: the first one when nothing that was waiting at the last look still is, and every permission request (it expires in 9 minutes); the ids last seen live in $seen (no file); a failed read or send changes nothing, the next wake looks again. A question counts once THIS loop left it open or found it open at its start ($held): one that arrived while it was busy (a land) may still be answered by it, a routine event.
+notify_queue() {   # attended: tell the session of a decision that was not queued at the last look, once: the first one when nothing that was waiting at the last look still is, and every permission request (it expires in 9 minutes); the ids last seen live in $seen (no file); a failed read or send changes nothing, the next wake looks again. A question counts once THIS loop left it open or found it open at its start ($held): one that arrived while it was busy (a dispatch, an answer) may still be answered by it, a routine event.
   [ "$answer" = attended ] || [ "$answer" = away ] || return 0; local now i all k pk first=0 fail=0; [ "$bdirty" = 0 ] || { bids="$(blocked_q ids)" || return 0; bdirty=0; }   # the blocked list is read again only after a sweep or when this loop blocked something
   [ "$answer" != away ] || { announce; return 0; }
   [ "$handover" = 0 ] || announce   # #546: what nobody answered in time goes to the webhook first, and is then no longer this session's
@@ -779,8 +840,8 @@ notify_queue() {   # attended: tell the session of a decision that was not queue
 }
 tv() { local f="$here/../toolkit-version" s=""; [ ! -f "$f" ] || read -r s < "$f" || true; printf '%s' "${s%-dirty}"; }   # the sha of the toolkit this project is synced from (-dirty ignored: an unchanged sha is no new version)
 tv0="$(tv)"; tried=""; bad=""
-autosync() {   # at a wake, where no land, dispatch, answer or routing is under way: sync this project once per newer toolkit sha (AUTO_SYNC=1, TOOLKIT_DIR a git checkout), then re-exec on a new installed version (ours, a toolkit land's self-sync, or a manual one)
-  local now new o; [ "${AUTO_SYNC:-0}" = 1 ] && [ -z "$(jobs -rp)" ] || return 0; now="$(tv)"   # #621: not while a routing runs: the re-exec would forget the job, and the exit could no longer wait for it
+autosync() {   # at a wake, where no started land is unhandled (a queued one does not count) and no dispatch, answer or routing is under way: sync this project once per newer toolkit sha (AUTO_SYNC=1, TOOLKIT_DIR a git checkout), then re-exec on a new installed version (ours, a toolkit land's self-sync, or a manual one)
+  local now new o; [ "${AUTO_SYNC:-0}" = 1 ] && [ -z "$lpid" ] && [ -z "$(jobs -rp)" ] || return 0; now="$(tv)"   # #621: not while a routing runs: the re-exec would forget the job, and the exit could no longer wait for it
   if [ -n "$now" ] && new="$(git -C "${TOOLKIT_DIR:-/nonexistent}" rev-parse --short=12 HEAD 2> /dev/null)" && [ "$new" != "$now" ] && [ "$new" != "$tried" ]; then
     tried="$new"; o="$(bash "$TOOLKIT_DIR/scripts/sync.sh" "$(cd "$here/../.." && pwd -P)" 2>&1)" || warn "toolkit sync to $new refused, not retried until the toolkit moves: ${o##*$'\n'}"
     now="$(tv)"
@@ -800,8 +861,9 @@ while :; do
     log "reached $until: switching to away, on this Run"; answer=away; until=""; mode=away; record_attended ""; [ "$drain" = 0 ] || mode="$mode drain"; orig=(--answer away --cap "$cap"); [ "$drain" = 0 ] || orig+=(--drain); printf '%s %s\n' "$H" "$mode" > "$hf"   # #546: the session is no longer there, what waits goes to the webhook (what was handed over is in $sent)
   fi
   [ -z "${COORD_MAX_TICKS:-}" ] || [ "$tick" -le "$COORD_MAX_TICKS" ] || break
-  routing="$(jobs -rp)"; autosync; fill   # read before fill: drained only once a fill has run after the last routing, which may have filed a ready issue
-  if [ "$drain" = 1 ] && [ "$ready" = 0 ] && [ -z "$routing" ] && [ "$(wl | nlive)" = 0 ]; then log "drained"; event drained; break; fi
+  finish_land || warn "the result of the land of #$issue was not fully handled"
+  routing="$(jobs -rp)"; autosync; start_land || warn "cannot start the next land"; fill   # routing read before fill: drained only once a fill has run after the last one, which may have filed a ready issue
+  if [ "$drain" = 1 ] && [ "$ready" = 0 ] && [ -z "$routing" ] && ! land_pending && [ "$(wl | nlive)" = 0 ]; then log "drained"; event drained; break; fi
   drain_replies
   rc=0; woken=0; wait_ms="${COORD_WAIT_MS:-300000}"   # 30 s while a question waits for the human: its reply is picked up soon
   [ "$(pending '| .open | length')" -eq 0 ] 2> /dev/null || wait_ms="${COORD_WAIT_PENDING_MS:-30000}"
@@ -813,11 +875,12 @@ while :; do
     [ -z "$msgs" ] && [ "$rc" = 0 ] && [ "$wait_ms" -gt 0 ] || break
     # Looked at only after a slice, and not while every account is exhausted: fill cannot reach named() then, so every wait would end early and no sweep would run.
     [ -n "${acc_wait:-}" ] || ! unread_request || { woken=1; break; }
+    ! land_over || { woken=1; break; }
   done
   if [ -z "$msgs" ]; then
-    if [ "$woken" = 0 ]; then   # a wait ended for a request is no empty wait: the sweeps keep their pace
+    if [ "$woken" = 0 ]; then   # a wait ended for a request or a finished land is no empty wait: the sweeps keep their pace
       empties=$((empties + 1)); [ "$rc" = 0 ] || sleep "${AI_TOOLKIT_POLL:-3}"
-      [ $((empties % ${COORD_SWEEP_EVERY:-2})) -ne 0 ] || { closed_sweep; sweep; pr_sweep; bdirty=1; }
+      [ $((empties % ${COORD_SWEEP_EVERY:-2})) -ne 0 ] || { [ -n "$lpid" ] || closed_sweep; sweep; [ -n "$lpid" ] || pr_sweep; bdirty=1; }   # those two call land.sh: never beside one
     fi
     notify_queue; continue
   fi
@@ -825,5 +888,9 @@ while :; do
   while IFS= read -r m <&3; do yield; handle "$m" || warn "message $(jq -r .id <<< "$m") not fully handled"; done 3<<< "$msgs"
   # Always ack, after the whole batch: a replied question is replayed until acked (03 #20).
   yield; orca_json orchestration check --run "$run" --terminal "$H" --ack "$(jq -r '.result.deliveryId // empty' <<< "$out")" > /dev/null || warn "ack failed"
+  start_land || warn "cannot start the next land"   # at once: the next pass may be the last one (--until)
   notify_queue
 done
+if [ -n "$lpid" ]; then   # a normal end handles its running land; what only waits stays in the spool
+  log "waiting for the running land before exiting"; wait "$lpid" 2> /dev/null || :; yield; finish_land || warn "the result of the land of #$issue was not fully handled"
+fi
