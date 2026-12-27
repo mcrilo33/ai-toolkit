@@ -585,6 +585,7 @@ on_done() {   # a worker_done that passes the checks waits its turn in the spool
 start_land() {   # no land under way: start the oldest queued one that still passes the checks, in the background
   local f m n rc v
   [ -z "$lpid" ] || return 0
+  [ -z "$(jobs -rp)" ] || ! update_pending || return 0   # #624: the update waits for the running routing; a land started now would hold it back once more, and so on while the queue lasts
   for f in "$sd"/lands/[0-9]*; do
     [ -f "$f" ] || continue
     yield; m="$(< "$f")"; n="${f##*/}"; n="${n#*-}"; n="${n%%-*}"; rc=0; wtp=""
@@ -847,13 +848,17 @@ notify_queue() {   # attended: tell the session of a decision that was not queue
 }
 tv() { local f="$here/../toolkit-version" s=""; [ ! -f "$f" ] || read -r s < "$f" || true; printf '%s' "${s%-dirty}"; }   # the sha of the toolkit this project is synced from (-dirty ignored: an unchanged sha is no new version)
 tv0="$(tv)"; tried=""; bad=""
-autosync() {   # at a wake, where no started land is unhandled (a queued one does not count) and no dispatch, answer or routing is under way: sync this project once per newer toolkit sha (AUTO_SYNC=1, TOOLKIT_DIR a git checkout), then re-exec on a new installed version (ours, a toolkit land's self-sync, or a manual one)
-  local now new o; [ "${AUTO_SYNC:-0}" = 1 ] && [ -z "$lpid" ] && [ -z "$(jobs -rp)" ] || return 0; now="$(tv)"   # #621: not while a routing runs: the re-exec would forget the job, and the exit could no longer wait for it
-  if [ -n "$now" ] && new="$(git -C "${TOOLKIT_DIR:-/nonexistent}" rev-parse --short=12 HEAD 2> /dev/null)" && [ "$new" != "$now" ] && [ "$new" != "$tried" ]; then
+update_pending() {   # AUTO_SYNC=1 and an update left to apply: a toolkit sha neither installed nor tried (left in $new), or an installed version the loop does not run and not known to be unparsable. A refused sync or a script that does not parse is not pending, so it holds no land
+  local now; new=""; [ "${AUTO_SYNC:-0}" = 1 ] || return 1; now="$(tv)"; [ -n "$now" ] || return 1
+  if new="$(git -C "${TOOLKIT_DIR:-/nonexistent}" rev-parse --short=12 HEAD 2> /dev/null)" && [ "$new" != "$now" ] && [ "$new" != "$tried" ]; then return 0; fi
+  new=""; [ "$now" != "$tv0" ] && [ "$now" != "$bad" ]
+}
+autosync() {   # at a wake, where no started land is unhandled (a queued one does not count) and no dispatch, answer or routing is under way: apply a pending update, i.e. sync this project once per newer toolkit sha (TOOLKIT_DIR a git checkout), then re-exec on a new installed version (ours, a toolkit land's self-sync, or a manual one)
+  local now new o; [ -z "$lpid" ] && [ -z "$(jobs -rp)" ] && update_pending || return 0   # #621: not while a routing runs: the re-exec would forget the job, and the exit could no longer wait for it
+  if [ -n "$new" ]; then
     tried="$new"; o="$(bash "$TOOLKIT_DIR/scripts/sync.sh" "$(cd "$here/../.." && pwd -P)" 2>&1)" || warn "toolkit sync to $new refused, not retried until the toolkit moves: ${o##*$'\n'}"
-    now="$(tv)"
   fi
-  { [ -n "$now" ] && [ "$now" != "$tv0" ]; } || return 0
+  now="$(tv)"; { [ -n "$now" ] && [ "$now" != "$tv0" ]; } || return 0
   if ! { bash -n "$here/coordinator.sh" && bash -n "$here/lib.sh"; } 2> /dev/null; then   # an exec of a script that does not parse would end the loop silently
     [ "$bad" = "$now" ] || warn "the synced coordinator.sh or lib.sh does not parse: the loop keeps running its old code"; bad="$now"; return 0; fi
   log "toolkit $tv0 -> $now: re-exec"; rm -f "$errf"   # the EXIT trap does not run on exec; holder.$$ stays valid, the pid is the same
@@ -883,6 +888,7 @@ while :; do
     # Looked at only after a slice, and not while every account is exhausted: fill cannot reach named() then, so every wait would end early and no sweep would run.
     [ -n "${acc_wait:-}" ] || ! unread_request || { woken=1; break; }
     ! land_over || { woken=1; break; }
+    [ -n "$lpid" ] || [ -n "$(jobs -rp)" ] || ! update_pending || { woken=1; break; }   # #624: the routing an update waited for has ended (an orphan land is no job, so lpid is asked too)
   done
   if [ -z "$msgs" ]; then
     if [ "$woken" = 0 ]; then   # a wait ended for a request or a finished land is no empty wait: the sweeps keep their pace
