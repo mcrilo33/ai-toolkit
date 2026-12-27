@@ -2103,8 +2103,19 @@ def test_a_toolkit_land_that_synced_the_project_itself_re_execs_the_loop_without
     assert r.returncode == 0 and not T.syncs() and (f"toolkit {T.sha} -> " in T.log() and ": re-exec" in T.log()) == execs
 
 
+def two_queued(T, tmp_path):   # two finished workers whose lands wait in the spool
+    (tmp_path / "state/run_t/lands").mkdir(parents=True)
+    for n, d in enumerate(("ctx_1", "ctx_2"), 1):
+        (tmp_path / f"state/run_t/lands/00000{n}-1-{d}").write_text(json.dumps(msg("worker_done", dispatchId=d, outcome="succeeded")))
+    T.C.workers(T.C.row(st="completed"), T.C.row("ctx_2", st="completed"))
+
+
+def land_order(T):
+    return [k for k in T.C.kinds() if k in ("land.sh", "land_end", "claude_end", "synced")]
+
+
 @pytest.mark.parametrize("who", ["claude", "land"], ids=["routing", "land"])
-def test_a_toolkit_update_that_arrives_during_a_routing_is_synced_after_it(T, tmp_path, link_script, who):   # or during a land (#623): synced before the next queued one starts
+def test_a_toolkit_update_that_arrives_during_a_routing_is_synced_after_it(T, tmp_path, link_script, who):   # or during a land (#623): synced after its routing, before the next queued one starts (#624)
     T.stamp.write_text(T.sha + "\n")
     move = 'git -C "$TK" commit -q --allow-empty -m next'
     taken = "" if who == "land" else 'echo \'{"result":{"run":{"coordinator_handle":"term_x"}}}\' > "$STUB_DIR/orca.orchestration_run_show"\n'   # the re-exec'd loop finds its Run taken and exits
@@ -2114,21 +2125,35 @@ def test_a_toolkit_update_that_arrives_during_a_routing_is_synced_after_it(T, tm
         env["LAND_CMD"] = link_script(T.inst.parent / "land_move.sh", f'#!/bin/bash\n{move}; echo "WARNING: a.py:3 - x"\n')   # the toolkit moves under the land
         slow(tmp_path, link_script, '[ "$(grep -c "check.*--wait" "$d/calls.log")" -ge 3 ]')   # two more wakes pass while it runs
         T.C.mail([msg("worker_done", "msg_d", outcome="succeeded")])
-    else:
-        slow(tmp_path, link_script, '[ "$(grep -c "check.*--wait" "$d/calls.log")" -ge 3 ]', first=f'[ -e "$d/moved" ] || {{ touch "$d/moved"; {move}; }}', who="land")
-        (tmp_path / "state/run_t/lands").mkdir(parents=True)
-        for n, d in enumerate(("ctx_1", "ctx_2"), 1):   # two queued: the update waits for the one under way, never for the one behind it
-            (tmp_path / f"state/run_t/lands/00000{n}-1-{d}").write_text(json.dumps(msg("worker_done", dispatchId=d, outcome="succeeded")))
-        T.C.workers(T.C.row(st="completed"), T.C.row("ctx_2", st="completed"))
-        env.update(SLICED)
+    else:   # the first land moves the toolkit and leaves a finding, and its routing lasts a few wakes
+        slow(tmp_path, link_script, '[ "$(grep -c "check.*--wait" "$d/calls.log")" -ge 3 ]', first=f'[ -e "$d/moved" ] || {{ touch "$d/moved"; {move}; echo "WARNING: a.py:3 - x"; }}', who="land")
+        slow(tmp_path, link_script, '[ "$(sed -n "/^land_end/,\\$p" "$d/calls.log" | grep -c "check.*--wait")" -ge 4 ]')
+        two_queued(T, tmp_path)
+        env.update(SLICED, COORD_WAIT_MS=30000, COORD_WAIT_PENDING_MS=30000)   # 300 slices: the sync must not wait for the whole wait
     T.C.stubs.reply("claude", "filed #9\n")
     r = T.go(*(["--drain"] if who == "land" else []), COORD_MAX_TICKS=50, **env)
     kinds = T.C.kinds()
-    assert r.returncode == 0 and ": re-exec" in T.log()
+    assert r.returncode == 0 and ": re-exec" in T.log() and "#1 leftover findings routed:" in r.stdout
     if who == "claude":
-        assert "#1 leftover findings routed:" in r.stdout and kinds.index("claude_end") < kinds.index("synced")
+        assert kinds.index("claude_end") < kinds.index("synced")
     else:
-        assert [k for k in kinds if k in ("land.sh", "land_end", "synced")] == ["land.sh", "land_end", "synced", "land.sh", "land_end"]
+        assert land_order(T) == ["land.sh", "land_end", "claude_end", "synced", "land.sh", "land_end"]
+        assert kinds[kinds.index("claude_end"):kinds.index("synced")].count("orca orchestration check") < 50
+
+
+@pytest.mark.parametrize("case", ["refused sync", "unparsable script", "manual"])
+def test_an_update_that_cannot_be_applied_holds_back_no_queued_land(T, tmp_path, link_script, case):   # #624: only an update the loop will still apply may hold the queue
+    T.stamp.write_text("0123456789ab\n")
+    if case == "unparsable script":
+        link_script(T.tk / "scripts/sync.sh", '#!/bin/bash\nprintf "if\n" > "$1/.ai-toolkit/scripts/c.new"; mv -f "$1/.ai-toolkit/scripts/c.new" "$1/.ai-toolkit/scripts/coordinator.sh"; echo ff0000000000 > "$1/.ai-toolkit/toolkit-version"\n')
+    slow(tmp_path, link_script, '[ "$(grep -c "^land.sh" "$d/calls.log")" -ge 2 ]')   # the first routing ends once the second land started
+    slow(tmp_path, link_script, "true", first='[ -e "$d/warned" ] || { touch "$d/warned"; echo "WARNING: a.py:3 - x"; }', who="land")
+    two_queued(T, tmp_path)
+    T.C.stubs.reply("claude", "filed #9\n")
+    env = {"refused sync": {"SYNC_RC": 1}, "unparsable script": {}, "manual": {"AUTO_SYNC": 0}}[case]
+    r = T.go("--drain", COORD_MAX_TICKS=50, ANSWER_MODEL="m", **SLICED, **env)
+    order = [k for k in land_order(T) if k != "land_end"]
+    assert r.returncode == 0 and order == ["land.sh", "land.sh", "claude_end"] and "re-exec" not in T.log()
 
 
 def test_a_synced_coordinator_that_does_not_parse_is_not_exec_d_and_warns_once(T, link_script):
